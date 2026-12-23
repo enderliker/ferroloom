@@ -1,6 +1,6 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). **Tarea 8 completada**: eventos de entrada/salida de jugadores con protocolo v3, `playerSession`, API Java de eventos, saludo de `ferroloom-example` y verificación en juego (sección 14). **Tarea 9 completada (prueba de viabilidad)**: mod de ejemplo con APIs estándar de Fabric (`CommandRegistrationCallback`, Brigadier y `Component`, sin `dev.ferroloom.api`) ejecutando `/saludo` en el chat de Horizon mediante el jar local de Minecraft 26.3 en solo lectura + adaptadores mínimos; protocolo v4 (sección 15). **Tarea 10 completada (prueba de viabilidad de contenido)**: Fabric API 0.170.0+26.3 real en el classpath de juego, mod de ejemplo que registra un ítem y genera un `.hmod` de contenido con modelo, textura, nombre, receta y pestaña creativa; verificado en una instancia temporal (sección 16). Sigue sin integrarse Log Cleaner en el flujo normal de instalación ni existir soporte general para comportamiento/Mixin/renderizado.
+> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). **Tarea 8 completada**: eventos de entrada/salida de jugadores con protocolo v3, `playerSession`, API Java de eventos, saludo de `ferroloom-example` y verificación en juego (sección 14). **Tarea 9 completada (prueba de viabilidad)**: mod de ejemplo con APIs estándar de Fabric (`CommandRegistrationCallback`, Brigadier y `Component`, sin `dev.ferroloom.api`) ejecutando `/saludo` en el chat de Horizon mediante el jar local de Minecraft 26.3 en solo lectura + adaptadores mínimos; protocolo v4 (sección 15). **Tarea 10 completada (prueba de viabilidad de contenido)**: Fabric API 0.170.0+26.3 real en el classpath de juego, mod de ejemplo que registra un ítem y genera un `.hmod` de contenido con modelo, textura, nombre, receta y pestaña creativa; verificado en una instancia temporal (sección 16). **Tarea 11 completada**: comando único `tools/sync_content_mods.py` que genera, valida, instala y activa el contenido de `fabric-mods/` en `horizon-mods/`, sincroniza solo cambios y retira solo lo generado por FerroLoom; integrado en `run-test.sh` e instalado el mod del rubí en la instancia de prueba (sección 17). Sigue sin integrarse Log Cleaner en el flujo normal de instalación ni existir soporte general para comportamiento/Mixin/renderizado.
 
 ## 1. Objetivo
 
@@ -458,6 +458,7 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 9. **Tarea 8 (completada)**: `feat: add player join/leave events for Java mods` — protocolo v3, `playerSession`, API Java `FerroLoomEvents`, cola pre-ready con conteo de descartes, handler de eventos colgado aislado de comandos, saludo de `ferroloom-example`, pruebas y verificación en juego (sección 14).
 10. **Tarea 9 (completada, prueba de viabilidad)**: `spike: prove Fabric API command path with local Minecraft classes` — comparación de caminos (jar local + adaptadores frente a shims propios), protocolo v4 con `fabric_commands`, comando `/saludo` con `CommandRegistrationCallback`/Brigadier/`Component` sin `dev.ferroloom.api`, pruebas de bridge y verificación en juego temporal (sección 15).
 11. **Tarea 10 (completada, prueba de viabilidad de contenido)**: `spike: generate Horizon content mod from Fabric item registration` — Fabric API 26.3 real, extracción de registros de `onInitialize` y recursos del jar, generación de `.hmod` de contenido, ítem con modelo/textura/nombre/receta/pestaña verificado en Horizon temporal y roadmap de bloques/comportamiento/módulos (sección 16).
+12. **Tarea 11 (completada)**: `feat: add one-command content sync for fabric-mods` — sincronización antes de abrir el juego (generar, validar, instalar y activar en `horizon-mods.txt`), regeneración solo por cambio de jar/versión, retirada selectiva al quitar un jar, fallos aislados por mod, integración en `run-test.sh` y mod del rubí instalado en `ferroloom-test` (sección 17).
 
 ## 8. Riesgos, decisiones y limitaciones actuales
 
@@ -2139,3 +2140,125 @@ No funcionó / límites observados:
      (ítems/bloques con plantillas vanilla, assets, data, recetas/componentes) y
      algunos eventos simples mediante adaptadores; la capa de comportamiento Java
      arbitraria necesita port nativo/Wasm y no se ejecutará tal cual.
+
+
+## 17. Tarea 11: sincronización en un solo comando de `fabric-mods/` a Horizon
+
+Fecha: 2026-12-23. Objetivo: eliminar pasos manuales. Antes de abrir el juego, un solo
+comando genera, valida, instala y activa en `horizon-mods.txt` el contenido de todos
+los jars de `fabric-mods/`. No se abrió el juego en esta tarea.
+
+### 17.1 Comando y funcionamiento
+
+```sh
+python3 tools/sync_content_mods.py --instance-dir <game-dir>
+```
+
+(`--mods-dir`, `--horizon-mods-dir`, `--enabled-file` y `--state-file` son opcionales
+para pruebas o rutas no estándar; por defecto usa `<game-dir>/fabric-mods`,
+`<game-dir>/horizon-mods`, `<game-dir>/horizon-mods.txt` y
+`<game-dir>/ferroloom/content-state.json`.)
+
+Para cada `*.jar` de `fabric-mods/`:
+
+1. Lee `fabric.mod.json` (`id`, `version`) y calcula el SHA-256 del jar.
+2. Compara con el estado guardado en `<game-dir>/ferroloom/content-state.json`
+   (`jar_sha256` + `version`):
+   - si no cambió ni el jar ni la versión, y el `.hmod` instalado sigue teniendo el
+     SHA-256 registrado, **no regenera** (`unchanged`) y solo se asegura de que
+     `mod.<id>:true` esté presente;
+   - si cambió el jar o la versión (o falta/modificaron el `.hmod` gestionado),
+     vuelve a generar en un directorio temporal;
+   - si el jar no registra contenido ni tiene `assets/`/`data/` propios, se marca como
+     `skipped` en el estado para no volver a inspeccionarlo mientras no cambie.
+3. Generación: `tools/generate_content_mod.py` ejecuta el mod en el bridge con el jar
+   local de Minecraft/Fabric API, obtiene el informe de `onInitialize`, copia sus
+   recursos y crea el `.hmod`; **valida obligatoriamente** con
+   `cargo horizon-mod check` (si falta `cargo` o falla, ese mod falla).
+4. Instala el `.hmod` de forma atómica en `<game-dir>/horizon-mods/<id>.hmod`.
+5. Activa la línea `mod.<id>:true` en `<game-dir>/horizon-mods.txt` conservando
+   intactas las demás líneas, comentarios, orden y mods manuales. Solo reescribe el
+   archivo si hay un cambio real.
+6. Si el jar desaparece (o ese nombre de archivo pasa a pertenecer a otro id), retira
+   **solo** el `.hmod` que FerroLoom generó para ese id (verificando su SHA-256), quita
+   su línea de `horizon-mods.txt` y borra su entrada del estado; el resto de mods y
+   archivos manuales no se tocan. Si alguien modificó el `.hmod` generado por fuera, no
+   se borra: se avisa y se conserva.
+7. Conflictos: si existe un `<id>.hmod` que no está gestionado por FerroLoom, no se
+   sobrescribe; se avisa y se omite ese mod.
+8. Fallos aislados: un jar ilegible, un `fabric.mod.json` inválido, un fallo de
+   inicialización/generación/validación o un id Horizon inválido produce un aviso claro
+   en stderr (`[ferroloom] ERROR: ...`) y ese mod se omite; los demás jars se siguen
+   procesando y el comando termina con código 0 si el fallo es de un mod (los fallos
+   globales de preparación/estado sí devuelven código distinto de 0). Si un jar ya
+   instalado cambia y la nueva generación falla, se conserva la versión anterior
+   instalada y su línea activa.
+
+El estado guarda por mod id: nombre de jar, `jar_sha256`, `version`, `kind`
+(`generated`/`skipped`), y para los generados `hmod` y `hmod_sha256`. Al finalizar
+imprime un resumen `sync: N generated, N unchanged, N skipped, N removed, N failed`.
+Si hay contenido generado y falta el manifiesto del classpath de juego del bridge
+(`build/real-api-mod/game-classpath.txt`, p. ej. tras limpiar `build/`), lo reconstruye
+para que el runtime pueda cargar los jars de API real.
+
+### 17.2 Integración en `run-test.sh` y mod del rubí en la instancia de prueba
+
+En `<instancia-de-prueba>`:
+
+- Se actualizó `run-test.sh` para ejecutar **siempre antes de abrir el juego**:
+  `python3 <repo>/tools/sync_content_mods.py --instance-dir
+  <instancia-de-prueba>/game-home/instances/ferroloom-test`
+  (la ruta del repo se puede cambiar con `FERROLOOM_REPO`). Después exporta
+  `FERROLOOM_GAME_CLASSPATH` desde `build/real-api-mod/game-classpath.txt` para que el
+  bridge runtime pueda cargar los jars de APIs reales (Fabric API/Minecraft) sin romper
+  `ferroloom-example`.
+- Se copió `examples/content-mod/build/ferroloom-content.jar` (generado en
+  `examples/content-mod/build/`, ignorado por git) a
+  `game-home/instances/ferroloom-test/fabric-mods/`.
+- Se actualizó el runtime Java de la instancia (`install_dev.py --skip-example`) con el
+  bridge actual y los jars de `runtime/`.
+- Se ejecutó el comando de sincronización sobre la instancia:
+  - `[ferroloom] generated and installed ferroloom_content 1.0.0 ->
+    horizon-mods/ferroloom_content.hmod`
+  - `[ferroloom] skipped ferroloom-example.jar: no Horizon content found`
+  - `sync: 1 generated, 0 unchanged, 1 skipped, 0 removed, 0 failed`
+  - Segunda ejecución: `sync: 0 generated, 1 unchanged, 1 skipped, 0 removed, 0 failed`.
+  - Quedaron `fabric-mods/ferroloom-content.jar`, `fabric-mods/ferroloom-example.jar`,
+    `horizon-mods/ferroloom_content.hmod`, `horizon-mods.txt` con
+    `mod.ferroloom_content:true` y `ferroloom/content-state.json` con ambos mods.
+- Se actualizó `README.txt` de la instancia con el mod del rubí y el comando. No se abrió
+  el juego; `bash -n run-test.sh` pasó.
+
+### 17.3 Pruebas
+
+- `tools/test_sync_content_mods.py` (nuevo): usa una instancia temporal y verifica:
+  - genera/valida/instala `ferroloom_content.hmod` y activa su línea, preservando un
+    `manual.hmod` y las líneas/comentarios ajenos;
+  - un `broken.jar` ilegible avisa y no impide instalar el mod bueno;
+  - una segunda sincronización sin cambios no regenera (mismo mtime del `.hmod`);
+  - un jar Fabric con entrypoint inexistente (`ENTRYPOINT_FAILED`) avisa claramente y
+    no rompe el mod ya instalado;
+  - cambiar el recetario del jar (misma versión) regenera;
+  - cambiar la versión del jar regenera y actualiza el manifiesto;
+  - quitar el jar retira solo su `.hmod` y su línea, conservando el mod manual.
+- `tools/test_content_generation.py`, `tools/test_bridge.py`,
+  `tools/test_real_api.py`, `cargo test --offline` (38 tests),
+  `cargo fmt -- --check` y `cargo clippy --offline --all-targets -- -D warnings`
+  siguen pasando.
+- Los `.hmod`, árboles generados, `runtime/`, `build/` y los artefactos de la instancia
+  de prueba no se versionan; en el repo solo entran los scripts, el mod de ejemplo y la
+  documentación.
+
+### 17.4 Límites actuales de la sincronización
+
+- El generador todavía cubre solo la extracción de ítems (sin bloques/comportamiento);
+  los mods sin contenido se marcan `skipped` y no se instalan.
+- Un mismo `id` de Fabric solo puede aparecer en un jar; duplicados se avisan y se
+  omiten.
+- Un mod Fallido no se cachea como fallo: se vuelve a intentar en la siguiente
+  sincronización (útil si se arregla el jar o el entorno, a costa de repetir el aviso).
+- Para que el bridge runtime cargue jars de APIs reales, el proceso de juego necesita
+  `FERROLOOM_GAME_CLASSPATH` (lo configura `run-test.sh`); en otras instancias/lanzadores
+  habrá que pasarlo o integrarlo en el lanzamiento.
+- La retirada de un `.hmod` gestionado se niega si su SHA-256 ya no coincide con el
+  registrado (se asume modificado fuera de FerroLoom) y avisa.

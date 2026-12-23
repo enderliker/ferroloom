@@ -17,6 +17,11 @@ Este repositorio contiene el **primer hito**:
   <nombre>` (`/floom hello Ender` → `Hello, Ender!`) y saluda en el chat al entrar al
   mundo (`Welcome, <jugador>!`).
 - Scripts de descarga/compilación/pruebas/instalación en `tools/` y tests en Rust/Java.
+- Sincronización de contenido en un solo comando antes de abrir el juego:
+  `python3 tools/sync_content_mods.py --instance-dir <game-dir>` genera, valida,
+  instala en `horizon-mods/` y activa en `horizon-mods.txt` el contenido de los jars de
+  `fabric-mods/`, regenerando solo si cambia el jar o la versión y retirando solo lo
+  generado por FerroLoom (sección 17 de `PLAN.md`).
 
 Detalle de arquitectura, decisiones y verificaciones: [`PLAN.md`](PLAN.md) y
 [`docs/`](docs/).
@@ -121,6 +126,8 @@ cargo horizon-mod check target/horizon-mod/ferroloom.hmod
 Resultados esperados:
 
 - `tools/test_bridge.py`: `All 8 bridge tests passed.`
+- `python3 tools/test_sync_content_mods.py`: prueba de la sincronización de contenido
+  (requiere el jar local de Minecraft 26.3 y `cargo horizon-mod`).
 - `cargo test`: 38 tests pasan. Los tests de integración
   `full_flow_with_example_mod_logs_and_shuts_down_cleanly`,
   `full_flow_command_round_trip_with_example_mod` y

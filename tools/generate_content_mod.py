@@ -18,7 +18,7 @@ import zipfile
 from pathlib import Path
 
 from build_real_api_mod import GAME_CLASSPATH_FILE, build_real_api_mod
-from common import BUILD, ROOT, tool
+from common import BUILD, ROOT
 from test_bridge import BridgeProcess
 
 HORIZON_ID = re.compile(r"^[a-z0-9_]{1,64}$")
@@ -66,22 +66,47 @@ def _manifest_text(meta: dict, extra_namespaces: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def generate_content_mod(mod_jar: Path, out_dir: Path = DEFAULT_OUT) -> Path:
-    mod_jar = mod_jar.resolve()
-    if not mod_jar.is_file():
-        raise SystemExit(f"mod jar not found: {mod_jar}")
-    with zipfile.ZipFile(mod_jar) as jar:
-        metadata = json.loads(jar.read("fabric.mod.json"))
-
+def prepare_generator() -> str:
+    """Build the adapter/game classpath once and return it for mod inspections."""
     build_real_api_mod()
     game_classpath = GAME_CLASSPATH_FILE.read_text(encoding="utf-8").strip()
     if not game_classpath:
-        raise SystemExit(f"empty {GAME_CLASSPATH_FILE}")
-    if not HORIZON_ID.match(metadata["id"]):
-        raise SystemExit(
-            f"Fabric mod id {metadata['id']!r} is not a valid Horizon id ([a-z0-9_]); "
-            "id/namespace mapping is not implemented yet"
+        raise RuntimeError(f"empty {GAME_CLASSPATH_FILE}")
+    return game_classpath
+
+
+def validate_hmod(hmod: Path) -> None:
+    cargo = shutil.which("cargo")
+    if not cargo:
+        raise RuntimeError("cargo not found; cannot run cargo horizon-mod check")
+    result = subprocess.run(
+        [cargo, "horizon-mod", "check", str(hmod)],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            "generated package failed cargo horizon-mod check:\n"
+            + result.stdout
+            + result.stderr
         )
+
+
+def generate_content_mod(
+    mod_jar: Path,
+    out_dir: Path = DEFAULT_OUT,
+    *,
+    game_classpath: str | None = None,
+) -> Path | None:
+    mod_jar = mod_jar.resolve()
+    if not mod_jar.is_file():
+        raise RuntimeError(f"mod jar not found: {mod_jar}")
+    with zipfile.ZipFile(mod_jar) as jar:
+        metadata = json.loads(jar.read("fabric.mod.json"))
+
+    if game_classpath is None:
+        game_classpath = prepare_generator()
 
     with tempfile.TemporaryDirectory(prefix="ferroloom-contentgen-") as tmp_name:
         tmp = Path(tmp_name)
@@ -98,15 +123,22 @@ def generate_content_mod(mod_jar: Path, out_dir: Path = DEFAULT_OUT) -> Path:
             },
         )
         try:
-            process.wait_for(lambda event: event.get("type") == "ready", timeout=30.0)
+            event = process.wait_for(
+                lambda item: item.get("type") in ("ready", "error"), timeout=30.0
+            )
             process.send('{"type":"shutdown"}\n')
             code, stderr = process.finish(timeout=10.0)
         finally:
             process.abort()
+        if event.get("type") == "error":
+            raise RuntimeError(
+                f"Fabric mod failed during initialization: {event.get('code')}: "
+                f"{event.get('message')}\n{stderr}"
+            )
         if code != 0:
-            raise SystemExit(f"bridge failed while inspecting {mod_jar}:\n{stderr}")
+            raise RuntimeError(f"bridge failed while inspecting {mod_jar}:\n{stderr}")
         if not report_path.is_file():
-            raise SystemExit(f"bridge did not write content report for {mod_jar}:\n{stderr}")
+            raise RuntimeError(f"bridge did not write content report for {mod_jar}:\n{stderr}")
         report = json.loads(report_path.read_text(encoding="utf-8"))
 
     mod_report = next(
@@ -114,7 +146,7 @@ def generate_content_mod(mod_jar: Path, out_dir: Path = DEFAULT_OUT) -> Path:
         None,
     )
     if mod_report is None:
-        raise SystemExit(f"bridge report has no entry for {metadata['id']}")
+        raise RuntimeError(f"bridge report has no entry for {metadata['id']}")
 
     namespaces = set(mod_report.get("namespaces", [metadata["id"]]))
     namespaces.add(metadata["id"])
@@ -135,6 +167,15 @@ def generate_content_mod(mod_jar: Path, out_dir: Path = DEFAULT_OUT) -> Path:
         files[f"data/{namespace}/horizon/item/{path}.json"] = (
             json.dumps(declaration, ensure_ascii=False, indent=2) + "\n"
         ).encode("utf-8")
+
+    if not items and not files:
+        return None
+
+    if not HORIZON_ID.match(metadata["id"]):
+        raise RuntimeError(
+            f"Fabric mod id {metadata['id']!r} is not a valid Horizon id ([a-z0-9_]); "
+            "id/namespace mapping is not implemented yet"
+        )
 
     if items:
         item_ids = [item["id"] for item in items]
@@ -166,18 +207,7 @@ def generate_content_mod(mod_jar: Path, out_dir: Path = DEFAULT_OUT) -> Path:
         for name in sorted(files):
             archive.writestr(name, files[name])
 
-    cargo = shutil.which("cargo")
-    if cargo:
-        result = subprocess.run(
-            [cargo, "horizon-mod", "check", str(hmod)],
-            cwd=ROOT,
-            text=True,
-            capture_output=True,
-        )
-        if result.returncode != 0:
-            raise SystemExit(
-                f"generated package failed cargo horizon-mod check:\n{result.stdout}{result.stderr}"
-            )
+    validate_hmod(hmod)
     print(f"generated {hmod} ({len(items)} item(s), {len(files)} content file(s))")
     print(f"tree -> {tree_dir}")
     return hmod
