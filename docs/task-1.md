@@ -202,3 +202,43 @@ XDG_DATA_HOME=$PWD/xdg-data XDG_CONFIG_HOME=$PWD/xdg-config XDG_CACHE_HOME=$PWD/
 Para el servidor integrado y `console_log`, usar `--world <nombre-nuevo>
 --test-terrain --frames 900 --timeout-seconds 25` (un mundo existente copiado de
 una ejecución interrumpida no se abrió en la prueba; un mundo nuevo sí).
+
+## 6. Addendum (revisión): logging desde hooks de cliente con `side = "both"`
+
+Pregunta de revisión: ¿algún hook de cliente (p. ej. `client_setup`) permite escribir en
+`latest.log` con `Host::log` u otra vía del SDK?
+
+Revisión del SDK fijado (`c666da0`):
+
+- No existe `Host::log` ni método de logging en `Host` ni en `ClientHost`.
+- `log_file()` y `messages()`/`console_log()` están declarados solo en los traits de
+  servidor (`ConfigServerHost`, `ServicesServerHost`), no en los de cliente.
+- El crate `log` del mod sigue siendo una copia estática sin logger (`max_level = Off`).
+
+Verificación en el juego con una sonda nueva fuera del repo
+(`/tmp/ferroloom/ferroloom-t1/probe-client/`, `id = "ferroloom_client_probe"`,
+`side = "both"`, hooks `register`, `client_setup` y `server_starting`):
+
+- Pantalla de título (run9, sin mundo abierto):
+  - `client_setup` se ejecuta; `log::max_level()` sigue en `Off` y
+    `logger_enabled = false`; `log::info!`/`log::warn!` se descartan.
+  - `eprintln!` sale solo por stderr (`client.err`); `println!` sale solo por stdout
+    (`client.out`). Ninguno aparece en `player/logs/latest.log`.
+  - El crash report lista `Native Mods: ferroloom_client_probe 0.1.0, horizon_inventory 0.1.0`.
+- Mundo nuevo headless (run10, `--world T3 --test-terrain --frames 900 --timeout-seconds 12`):
+  - Además de lo anterior, `server_starting` se ejecuta con `ServerHost` y
+    `host.messages().console_log("ferroloom_client_probe", ConsoleLevel::Info, ...)`
+    devuelve `Ok(())`.
+  - `latest.log` contiene:
+    ```text
+    [01:41:48] [Server thread/INFO]: [ferroloom_client_probe] console_log from server_starting (probe-client)
+    ```
+- `RegistrationContext::instance_dir()` devolvió el directorio de juego del run
+  (`.../run9/game` y `.../run10/game` en las pruebas headless).
+
+Conclusión: **no hay vía de cliente en el SDK para escribir en `latest.log`**. El mod
+`ferroloom` usará `side = "both"` (aprobado), un **buffer acotado** para los logs del
+bridge, y los vaciará con `console_log` desde hooks de servidor (`server_starting`,
+`server_started`, ticks). Los errores se enviarán **también a stderr** en el momento para
+no perderlos si nunca se abre un mundo. Si el buffer se llena, se descartan las líneas más
+antiguas y se cuenta cuántas se descartaron para avisarlo al vaciar.

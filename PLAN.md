@@ -1,7 +1,7 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Tarea 1 completada y verificada; en espera de revisión antes de la Tarea 2**.
-> El bridge Java **no comienza** hasta superar la Tarea 2 (prueba aislada de Fabric Loader sin Knot).
+> Estado: **Tarea 1 y su addendum de logging de cliente completados; en curso la Tarea 2 (prueba aislada de Fabric Loader sin Knot)**.
+> El bridge Java **no comienza** hasta superar la Tarea 2.
 
 ## 1. Objetivo
 
@@ -67,7 +67,7 @@ Crear desde cero una capa que permita ejecutar mods Fabric dentro de Horizon:
 ### 2.1 Mod nativo Rust (`ferroloom`)
 
 - Parte de `horizon-mod-template`: mismo manifiesto `horizon-mod.toml`, `Cargo.toml`, `src/`, `tools/` y flujo de empaquetado `.hmod`.
-- `horizon-mod.toml`: `id = "ferroloom"`. Se elimina Veinminer. El `side` está por decidir entre `"server"` y `"both"`: la Tarea 1 verificó que escribir en `latest.log` requiere `ServerHost::messages().console_log`, y `side = "client"` no recibiría hooks de servidor (ver `docs/task-1.md`).
+- `horizon-mod.toml`: `id = "ferroloom"`, `side = "both"` (aprobado). Se elimina Veinminer.
 - Responsabilidades:
   - **Configuración**: localizar el directorio de instancia con `RegistrationContext::instance_dir()`.
     - Mods Fabric: `<instancia>/fabric-mods/*.jar`.
@@ -76,7 +76,7 @@ Crear desde cero una capa que permita ejecutar mods Fabric dentro de Horizon:
   - **Ciclo de vida**: `Hooks::register` solo configura y lanza un hilo supervisor; **retorna inmediatamente sin esperar `ready`**. El hilo supervisor arranca la JVM una sola vez y registra su progreso cuando llega.
   - **Lectura concurrente de pipes**: un hilo lee stdout (eventos NDJSON) y otro lee stderr (logs etiquetados). Ambos reenvían a un canal interno; el log del juego se escribe desde esos hilos o desde un consumidor dedicado, nunca dejando un pipe sin drenar.
   - **Supervisión**: detectar salida de la JVM, timeouts y errores; si Java o el bridge faltan, registrar un error claro y **no tumbar el juego**.
-  - **Logs**: reenviar los logs del bridge a `latest.log` mediante `ServerHost::messages().console_log("ferroloom", ConsoleLevel::..., line)` (mecanismo verificado en la Tarea 1), con el logger de origen en el texto. El crate `log` del mod nativo es una copia estática sin logger (`max_level = Off`) y `eprintln!` solo va a stderr, así que los logs se acumulan en un buffer y se vacían desde hooks con `ServerHost` (`server_starting`, `server_started`, ticks). Los errores de infraestructura se registran como `warn`/`error`.
+  - **Logs**: reenviar los logs del bridge a `latest.log` mediante `ServerHost::messages().console_log("ferroloom", ConsoleLevel::..., line)` desde hooks de servidor (`server_starting`, `server_started`, ticks), con el logger de origen en el texto. Verificado en la Tarea 1 que **ningún hook de cliente** (`client_setup` incluido) puede escribir en `latest.log`: no hay `Host::log`/método de logging en `Host`/`ClientHost`, el crate `log` del mod es una copia estática sin logger (`max_level = Off`), y `eprintln!`/`println!` solo van a stderr/stdout. Por tanto, los logs se acumulan en un **buffer acotado** (p. ej. 256 KiB / 1024 líneas, descartando las más antiguas y contando las descartadas, que se avisan al vaciar) y se vacían desde los hooks de servidor. Los **errores se envían también a stderr inmediatamente** para que no se pierdan si nunca se abre un mundo.
   - **Apagado**: enviar `shutdown` y cerrar stdin; si el juego muere de golpe, el cierre del pipe produce EOF en la JVM y esta se cierra sola. El `Drop`/fin normal no debe dejar JVMs huérfanas.
 - Módulos Rust previstos: `lib.rs` (hook y orquestación), `config.rs`, `ipc.rs` (protocolo), `bridge.rs` (supervisor, hilos de lectura y parser de logs).
 
@@ -187,6 +187,7 @@ Referencias de solo lectura que ya están en el workspace y **no** forman parte 
 
 - `horizon-mod-template` sin cambios compila, pasa tests/clippy, genera un `.hmod` válido y carga en Horizon en una instancia aislada (listado en `Native Mods:` del crash report y `content from 2 mod(s)` en `latest.log`).
 - Verificado empíricamente cómo escribe un mod nativo en `latest.log`: `log::*` no llega (copia estática sin logger), `eprintln!` solo va a stderr, y `host.messages().console_log(...)` sí escribe con prefijo `[mod_id]` desde hooks de servidor (`server_starting`/`server_started`).
+- Verificado en el juego con `side = "both"` que `client_setup` (y los hooks de cliente) **no** tienen vía para escribir en `latest.log`: ni `Host::log`, ni `messages()`, ni `log_file()`, ni el crate `log`; solo `ServerHost::messages().console_log`. Decisión: `side = "both"`, buffer acotado y vaciado desde hooks de servidor, errores también a stderr.
 
 ### Tarea 1 (completada)
 
@@ -196,7 +197,7 @@ Referencias de solo lectura que ya están en el workspace y **no** forman parte 
 - [x] Verificar en `latest.log` cómo escribe el mod nativo (crate `log` o `Host::log`) con el SDK actual.
 - [x] Registrar comandos, resultados y limitaciones en `PLAN.md` y en `docs/task-1.md`.
 
-Detalle completo, comandos y extractos de logs en [`docs/task-1.md`](docs/task-1.md).
+Detalle completo, comandos y extractos de logs en [`docs/task-1.md`](docs/task-1.md) (incluye el addendum de logging desde hooks de cliente).
 
 ### Lo que falta (después de la Tarea 1)
 
@@ -284,11 +285,11 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 
 - **Toolchain de Horizon (resuelto en Tarea 1)**: `cargo-horizon-mod` se reconstruyó desde `horizon/crates/cargo-horizon-mod`; el template fija `c666da0` (Minecraft 26.3) y ya verifica/compila sin cambios.
 - **Recursos de juego (resuelto en Tarea 1)**: se prepararon recursos reales de 26.3 con `horizon-prepare` en `/tmp/ferroloom/ferroloom-t1/resources`; no se tocó `~/.local/share/horizon`.
-- **Logging nativo (verificado en Tarea 1)**: `log::*` en un mod nativo no escribe en `latest.log` (copia estática de `log` con `max_level = Off`) y stderr no se vuelca a `latest.log`. La vía válida es `ServerHost::messages().console_log(...)`, que requiere hooks de servidor; por eso el `side` del mod `ferroloom` no debería ser `"client"` (decisión `"server"` vs `"both"` pendiente de revisión) y los logs del bridge se bufferizan hasta que haya `ServerHost`.
+- **Logging nativo (verificado en Tarea 1 y addendum)**: `log::*` en un mod nativo no escribe en `latest.log` y stderr/stdout no se vuelcan a `latest.log`. Ningún hook de cliente tiene vía de logging en el SDK; la única vía verificada es `ServerHost::messages().console_log(...)` desde hooks de servidor. `side = "both"` aprobado; los logs del bridge se guardan en un buffer acotado hasta vaciarse desde hooks de servidor, y los errores se envían también a stderr de inmediato por si nunca se abre un mundo.
 - **Fabric Loader sin Knot**: se usan APIs internas de Loader; el gate de la Tarea 2 decide si es viable. Si no, se presentarán alternativas (por ejemplo, host mínimo propio que parsee `fabric.mod.json`, o usar Knot con Mixin desactivado) sin implementarlas por iniciativa propia.
 - **Jars de terceros**: no se versionan; se descargan con versiones y SHA-256 fijados. Los mods Fabric y el bridge no viajan dentro del `.hmod`.
 - **Limitación de pruebas headless**: las ejecuciones headless no cerraron limpiamente (el timeout genera crash report; la generación de spawn de un mundo nuevo tarda). La evidencia de carga y de `console_log` es válida, pero la salida limpia del cliente se verificará en tareas posteriores.
 
 ## 9. Aprobación
 
-Arquitectura aprobada con los cambios de la sección 1. Tarea 1 completada; las tareas 2–5 esperan revisión. Antes de la Tarea 4 queda pendiente decidir `side = "server"` o `"both"` para el mod `ferroloom` tras el hallazgo de logging.
+Arquitectura aprobada con los cambios de la sección 1. Tarea 1 y addendum de logging de cliente completados; `side = "both"` aprobado. Continuando con la Tarea 2; las tareas 3–5 esperan revisión.
