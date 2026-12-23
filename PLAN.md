@@ -1,7 +1,6 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Tareas 1–5 completadas; primer hito cerrado.** El primer hito funciona de extremo a extremo en headless y los pasos desde cero están en `README.md` y verificados en un clon limpio.
-> Pendiente de revisión; el trabajo restante fuera del primer hito está listado en la sección 5.
+> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Investigación previa a la siguiente etapa completada: 3 mods Fabric candidatos para 26.3, sin Mixin ni renderizado propio, y estrategia para resolver clases de Minecraft sin versionar jars (sección 10). No se ha programado la siguiente etapa; pendiente de revisión.
 
 ## 1. Objetivo
 
@@ -462,3 +461,288 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 ## 9. Aprobación
 
 Arquitectura aprobada con los cambios de la sección 1. Tareas 1–5 completadas: `side = "both"` aprobado, gate de Fabric Loader sin Knot superado, bridge Java con mod de ejemplo probado, mensaje de `onInitialize` verificado en `latest.log` al abrir un mundo y pasos desde cero verificados en un clon limpio. Primer hito cerrado; pendiente de revisión.
+
+## 10. Investigación previa a la siguiente etapa: mods Fabric para 26.3
+
+Fecha: 2026-12-23. No se implementó nada nuevo; solo se descargaron jars y se clonaron
+repositorios en `/tmp/ferroloom/mods-research/` (fuera del repo) para inspeccionarlos.
+No se ha añadido ningún jar de Minecraft ni de mods al repositorio.
+
+Metodología de búsqueda y verificación:
+
+- Búsqueda en la API de Modrinth con facetas `versions:26.3`, `project_type:mod`,
+  `categories:fabric`.
+- Se descargó el jar primario de la versión 26.3 y se inspeccionó su
+  `fabric.mod.json`, la lista de clases, la ausencia de configuraciones `*.mixins.json`
+  y de referencias a `org/spongepowered`, y la ausencia de clases de cliente/render
+  (`net/minecraft/client/**`, `com/mojang/blaze3d/**`).
+- Las clases de Minecraft y Fabric API usadas se extrajeron del **constant pool** de
+  todos los `.class` del jar (no solo de los `import`), y se contrastaron con el código
+  de las ramas 26.3 de sus repositorios cuando existen.
+
+### 10.1 Resumen de los 3 candidatos
+
+| Mod | Enlaces | Licencia | Versión/jar 26.3 | Tamaño y clases | Minecraft | Fabric API | Mixin / render |
+|---|---|---|---|---|---|---|---|
+| **Log Cleaner** | [Modrinth](https://modrinth.com/mod/log-cleaner) · [GitHub](https://github.com/altrisi/LogCleaner) | GPL-3.0-only | `1.0.0` · `logcleaner-1.0.0.jar` · SHA-256 `ddd524aa21ed0053f149f45b8cc6212c1be718c65aef96db88a4f0354c61e798` | 5.008 B, 2 clases | **0** | **0** | No / No |
+| **WITS (What Is This Structure?)** | [Modrinth](https://modrinth.com/mod/wits) · [GitHub rama 26.3](https://github.com/TelepathicGrunt/WITS/tree/26.3) | MIT | `1.4.3+26.3-fabric` · `wits-1.4.3+26.3-fabric.jar` · SHA-256 `8465842932a4ffb63dc906460d8d28c2a2c7cc48b29130a1814923646e09b2b2` | 13.572 B, 4 clases | 30 clases (comandos/estructuras) | 2 clases (command/event) | No / No |
+| **CIM (Custom Item Models)** | [Modrinth](https://modrinth.com/mod/cim) · [GitHub rama 26.3](https://github.com/JustS-js/CIM/tree/26.3) | MIT | `1.0.3+26.3` · `cim-1.0.3+26.3.jar` · SHA-256 `50458a95deca3c9f2856d556d8f89e77e98db60957711dac679cf9da452e5972` | 16.735 B, 6 clases | 33 clases (items/recetas/componentes) | 2 clases (recipe/ingredient) | No / No |
+
+Los tres jars están publicados para Fabric en Modrinth con `26.3` en sus versiones; los
+de WITS y CIM tienen además rama `26.3` en GitHub con `minecraft_version=26.3`.
+
+### 10.2 Log Cleaner
+
+- **Enlace**: https://modrinth.com/mod/log-cleaner · https://github.com/altrisi/LogCleaner
+  (`master`, commit `79573a0`). Licencia **GPL-3.0-only** (Modrinth y `LICENSE`).
+- **Compatibilidad**: `fabric.mod.json` solo declara `depends.fabricloader >= 0.9.0`
+  (sin `minecraft` ni `fabric-api`); Modrinth lo lista para 26.3. Es un jar de 2022,
+  pero al no usar clases de Minecraft es independiente de la versión siempre que
+  exista la API de `FabricLoader` usada.
+- **Entrada**: `main`: `altrisi.mods.logcleaner.LogCleaner::run` (método estático; no
+  implementa `ModInitializer`; Fabric Loader lo adapta con `DefaultLanguageAdapter`).
+- **Clases del jar**: `LogCleaner`, `LogCleaner$Config` (2).
+- **Clases de Minecraft**: **ninguna** en el constant pool.
+- **Clases de Fabric API**: **ninguna**.
+- **Otras APIs usadas** (verificado en el jar): `net.fabricmc.loader.api.FabricLoader`
+  (`getInstance()`, `getConfigDir()`), Gson (`Gson`, `GsonBuilder`) y Log4j2 API
+  (`LogManager`, `Logger`), además de `java.nio.file`/`java.util.regex`.
+- **Qué hace**: crea/lee `config/logcleaner.json` y borra `logs/yyyy-MM-dd-i.log.gz`
+  antiguos (`daysOld` por defecto 14), usando rutas relativas `Paths.get("logs")`.
+- **Qué habría que implementar en FerroLoom para ejecutarlo**:
+  1. Añadir **Gson** al runtime Java del bridge (jar fijado con versión/SHA-256 o
+     reutilizar la librería local de Minecraft; hoy no está en `runtime/`). Log4j2 ya
+     está en el runtime y su salida va a stderr con el formato del bridge.
+  2. Comprobar que el bridge acepta un entrypoint `Clase::metodo` estático: Fabric
+     Loader ya lo resuelve vía `DefaultLanguageAdapter` al pedir
+     `getEntrypointContainers("main", ModInitializer.class)`, pero conviene añadir un
+     test que lo verifique con este jar.
+  3. Lanzar la JVM con `current_dir = <instance_dir>` (o ajustar la ruta de logs) para
+     que `Paths.get("logs")` apunte a los logs de la instancia y no al cwd heredado de
+     Horizon. `FabricLoader.getConfigDir()` ya resuelve `<game_dir>/config`.
+  4. No necesita Mixin, clases de Minecraft ni Fabric API. Su efecto real (limpieza de
+     logs) sí puede ejecutarse completamente dentro de la JVM separada; si no hay
+     `logs/*.log.gz` con ese patrón, no borra nada pero `onInitialize` termina bien.
+- **Nota**: es el candidato con menos riesgo y el único que puede ejecutar su lógica
+  completa hoy sin resolver clases de Minecraft.
+
+### 10.3 WITS (What Is This Structure?)
+
+- **Enlace**: https://modrinth.com/mod/wits · https://github.com/TelepathicGrunt/WITS
+  (rama `26.3`, commit `abe5067`, `fabric.mod.json` con `license: MIT`).
+- **Licencia**: **MIT** (`LICENSE.txt`).
+- **Compatibilidad/versión**: `1.4.3+26.3-fabric`, publicado 2026-09-15;
+  `depends`: `fabricloader >=0.19.5`, `minecraft >=26.3`, `java >=25`,
+  `fabric-api: *`. Sin `mixins` ni configuraciones de Mixin.
+- **Entrada**: `main`: `com.telepathicgrunt.wits.fabric.entrypoints.Main` (implementa
+  `ModInitializer` y registra `CommandRegistrationCallback.EVENT`).
+- **Clases del jar** (4): `WITS`, `WITSCommand`, `fabric.entrypoints.Main`,
+  `utils.GeneralUtils`.
+- **Clases de Minecraft usadas** (30, constant pool del jar):
+  ```text
+  net.minecraft.ChatFormatting
+  net.minecraft.commands.CommandBuildContext
+  net.minecraft.commands.CommandSourceStack
+  net.minecraft.commands.Commands
+  net.minecraft.commands.Commands$CommandSelection
+  net.minecraft.commands.arguments.DimensionArgument
+  net.minecraft.commands.arguments.coordinates.Coordinates
+  net.minecraft.commands.arguments.coordinates.Vec3Argument
+  net.minecraft.commands.arguments.coordinates.WorldCoordinates
+  net.minecraft.core.BlockPos
+  net.minecraft.core.Registry
+  net.minecraft.core.RegistryAccess
+  net.minecraft.core.Vec3i
+  net.minecraft.core.registries.Registries
+  net.minecraft.network.chat.Component
+  net.minecraft.network.chat.ComponentContents
+  net.minecraft.network.chat.ComponentUtils
+  net.minecraft.network.chat.MutableComponent
+  net.minecraft.network.chat.contents.PlainTextContents
+  net.minecraft.resources.Identifier
+  net.minecraft.resources.ResourceKey
+  net.minecraft.server.level.ServerLevel
+  net.minecraft.server.level.ServerPlayer
+  net.minecraft.server.permissions.PermissionCheck
+  net.minecraft.server.permissions.PermissionProviderCheck
+  net.minecraft.world.level.ChunkPos
+  net.minecraft.world.level.StructureManager
+  net.minecraft.world.level.levelgen.structure.BoundingBox
+  net.minecraft.world.level.levelgen.structure.Structure
+  net.minecraft.world.level.levelgen.structure.StructureStart
+  ```
+- **Clases de Fabric API usadas** (2, constant pool del jar):
+  `net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback` y
+  `net.fabricmc.fabric.api.event.Event` (módulos `fabric-command-api-v2` y
+  `fabric-api-base`; la implementación de `CommandRegistrationCallback` usa además
+  `EventFactory`). También usa Brigadier
+  (`com.mojang.brigadier.*`: `CommandDispatcher`, `CommandContext`,
+  `LiteralCommandNode`, builders, `CommandSyntaxException`, etc.).
+- **Qué hace**: `onInitialize()` registra un callback que, cuando se dispara, construye
+  los comandos `/wits` y `/witsop` para listar estructuras en una posición usando
+  `ServerLevel#structureManager()`, `RegistryAccess` y componentes de chat.
+- **Qué habría que implementar en FerroLoom para ejecutarlo**:
+  1. Resolver las **clases de Minecraft 26.3** desde la instalación local del usuario
+     (ver §10.5), incluidas las librerías de Minecraft (Brigadier, etc.).
+  2. Poner en el classpath del juego una **Fabric API 26.3** suficiente:
+     `fabric-api-base` + `fabric-command-api-v2` (o stubs mínimos compatibles para
+     `Event`/`EventFactory`/`CommandRegistrationCallback`), y satisfacer la dependencia
+     `fabric-api: *` en la resolución de Loader (mod incorporado o jar local de Fabric
+     API; nunca versionado).
+  3. Para que `onInitialize()` termine basta cargar esas clases y registrar el
+     callback. Para que `/wits` funcione de verdad hace falta disparar
+     `CommandRegistrationCallback` al construir el dispatcher de comandos y ejecutar
+     los comandos en un servidor con mundo: Fabric API lo hace con Mixin
+     (`CommandsMixin`), que FerroLoom no aplica; sin Mixin habría que añadir un shim
+     de eventos o integrar el dispatcher de Horizon. El bridge JVM actual no tiene
+     servidor/mundo, así que en el primer paso solo se podría validar carga +
+     `onInitialize` + `entrypoint_ok`, no la ejecución real del comando.
+
+### 10.4 CIM (Custom Item Models)
+
+- **Enlace**: https://modrinth.com/mod/cim · https://github.com/JustS-js/CIM
+  (rama `26.3`, commit `e8cd014`, `fabric.mod.json` con `license: MIT`).
+- **Licencia**: **MIT** (`LICENSE`).
+- **Compatibilidad/versión**: `1.0.3+26.3`, publicado 2026-09-24;
+  `depends`: `minecraft >=26.3`, `java >=25`, `fabric-api: *`. Sin `mixins`.
+- **Entrada**: `main`: `net.just_s.CIMMod` (implementa `ModInitializer`).
+- **Clases del jar** (6): `CIMMod`, `CustomItemModelSmithingRecipe`, `ModRecipes`,
+  `AnyItemIngredient`, `AnyItemIngredient$Serializer`, `ModIngredients`.
+- **Clases de Minecraft usadas** (33, constant pool del jar):
+  ```text
+  net.minecraft.Optionull
+  net.minecraft.core.DefaultedRegistry
+  net.minecraft.core.Holder
+  net.minecraft.core.Registry
+  net.minecraft.core.component.DataComponentMap
+  net.minecraft.core.component.DataComponentPatch
+  net.minecraft.core.component.DataComponentPatch$Builder
+  net.minecraft.core.component.DataComponentType
+  net.minecraft.core.component.DataComponents
+  net.minecraft.core.registries.BuiltInRegistries
+  net.minecraft.network.RegistryFriendlyByteBuf
+  net.minecraft.network.chat.Component
+  net.minecraft.network.codec.StreamCodec
+  net.minecraft.network.codec.StreamDecoder
+  net.minecraft.network.codec.StreamMemberEncoder
+  net.minecraft.resources.Identifier
+  net.minecraft.resources.ResourceKey
+  net.minecraft.tags.ItemTags
+  net.minecraft.tags.TagKey
+  net.minecraft.world.entity.EquipmentSlot
+  net.minecraft.world.item.Item
+  net.minecraft.world.item.ItemStack
+  net.minecraft.world.item.Items
+  net.minecraft.world.item.component.CustomModelData
+  net.minecraft.world.item.crafting.Ingredient
+  net.minecraft.world.item.crafting.PlacementInfo
+  net.minecraft.world.item.crafting.RecipeInput
+  net.minecraft.world.item.crafting.RecipeSerializer
+  net.minecraft.world.item.crafting.SmithingRecipe
+  net.minecraft.world.item.crafting.SmithingRecipeInput
+  net.minecraft.world.item.equipment.EquipmentAssets
+  net.minecraft.world.item.equipment.Equippable
+  net.minecraft.world.level.Level
+  ```
+- **Clases de Fabric API usadas** (2, constant pool del jar):
+  `net.fabricmc.fabric.api.recipe.v1.ingredient.CustomIngredient` y
+  `net.fabricmc.fabric.api.recipe.v1.ingredient.CustomIngredientSerializer`
+  (módulo `fabric-recipe-api-v1`; su registro delega en
+  `net.fabricmc.fabric.impl.recipe.ingredient.CustomIngredientImpl`).
+- **Otras APIs**: DataFixerUpper (`com.mojang.serialization.*`: `Codec`, `MapCodec`,
+  `RecordCodecBuilder`), SLF4J (`Logger`, `LoggerFactory`) y
+  `org.jetbrains.annotations.Nullable`.
+- **Qué hace**: `onInitialize()` registra un `CustomIngredientSerializer` y un
+  `RecipeSerializer` de smithing en `BuiltInRegistries.RECIPE_SERIALIZER` y escribe
+  `Custom Item Models loaded!` por SLF4J. El modelo personalizado se aplica después
+  mediante el sistema de modelos de Minecraft (data components/recetas); el mod no
+  tiene código de renderizado propio, pero su efecto visual depende del cliente de
+  Minecraft y no aparecería en el renderizador Rust de Horizon sin integración aparte.
+- **Qué habría que implementar en FerroLoom para ejecutarlo**:
+  1. Clases de Minecraft 26.3 + librerías locales (DFU, SLF4J, etc.) en el classloader
+     del juego (ver §10.5).
+  2. Fabric API: `fabric-recipe-api-v1` y sus módulos/dependencias declarados
+     (`fabric-networking-api-v1`, `fabric-lifecycle-events-v1` según el metadata del
+     módulo) o un shim mínimo de `CustomIngredient`/`CustomIngredientSerializer`;
+     satisfacer la dependencia `fabric-api: *` en Loader. Su `onInitialize` llama
+     directamente a `CustomIngredientSerializer.register` y
+     `Registry.register(BuiltInRegistries.RECIPE_SERIALIZER, ...)`, así que requiere
+     que la inicialización estática de `BuiltInRegistries`/`Ingredient`/etc. funcione
+     fuera del cliente completo; hay que probarlo con el jar real + librerías. Los
+     Mixins de `fabric-recipe-api-v1` no se aplican (no son necesarios para el
+     registro directo, pero sí para hooks de carga de recetas).
+  3. Es el candidato más "content mod" de los tres: superficie de 33 clases de
+     Minecraft y registro en registries; útil como segundo/tercer objetivo, no como
+     primera prueba mínima.
+
+### 10.5 Cómo resolver clases de Minecraft en la JVM separada sin versionar jars
+
+Reglas: **no** copiar jars/clases de Minecraft al repo, al `.hmod`, a `runtime/` ni a
+`build/`; el usuario debe tener su propia copia legal de Minecraft 26.3. El repo solo
+guarda rutas de configuración, documentación y código de descubrimiento/validación.
+
+Comprobación hecha en este entorno con una instalación local de PrismLauncher:
+
+- Existe `~/.local/share/PrismLauncher/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar`
+  (40 MB) y el jar contiene directamente clases con nombres como
+  `net/minecraft/core/BlockPos.class`, `net/minecraft/resources/Identifier.class`,
+  `net/minecraft/client/Minecraft.class` (no `net/minecraft/class_...`).
+- El jar de mappings `intermediary-26.3.jar` local contiene solo la cabecera de
+  `mappings/mappings.tiny`; los jars de mods Fabric 26.3 inspeccionados
+  (WITS/CIM/Trodden) referencian esos mismos nombres de clase. Es decir, en 26.3 no
+  hace falta remapeo de nombres para estos mods si se usa el jar de Minecraft 26.3
+  correspondiente y sus librerías.
+- El metadata local `~/.local/share/PrismLauncher/meta/net.minecraft/26.3.json` lista
+  las 51 librerías de Minecraft (Gson 2.14.0, Guava, Brigadier, DataFixerUpper,
+  Log4j, SLF4J, etc.).
+
+Estrategia propuesta para cuando se implemente:
+
+1. **Descubrir la instalación local en runtime** (nunca en el repo):
+   - Permitir una ruta explícita por configuración/variables de entorno, por ejemplo
+     `FERROLOOM_MINECRAFT_JAR` + `FERROLOOM_MINECRAFT_LIBRARIES` o
+     `FERROLOOM_MINECRAFT_VERSION_JSON`.
+   - O bien autodescubrir desde metadatos de launchers locales (PrismLauncher/
+     MultiMC, launcher oficial) buscando la version JSON de `26.3`, su jar cliente y
+     sus `libraries`; validar `id`/versión y, si es posible, SHA-1 del jar y presencia
+     de clases clave (`net/minecraft/core/BlockPos.class`, etc.). Si falta o no
+     coincide, emitir error claro y seguir con el juego sin ejecutar mods de Minecraft.
+   - No descargar ni copiar esos jars a `runtime/`; el script de instalación solo
+     escribe la ruta/configuración local. Añadir tests que fallen claramente si falta
+     el jar.
+2. **Construir un classloader de juego separado** en el bridge:
+   - `GameClassLoader` (URLClassLoader) con el jar de Minecraft + las librerías que
+     lista su version JSON (respetando reglas de OS y excluyendo duplicados de
+     Log4j/SLF4J: usar una sola versión, preferible las del runtime o las de
+     Minecraft de forma coherente para no tener dos bindings).
+   - `ModClassLoader` (el `target` de `FabricLauncher`) como hijo del classloader de
+     juego, para que los mods vean `net.fabricmc.api.*`/Fabric Loader API del padre,
+     Minecraft y las librerías, pero Minecraft no vea las clases de los mods.
+   - El bridge no debe cargar clases de Minecraft por accidente; el launcher expone
+     `getTargetClassLoader()` con esa jerarquía y `getClassPath` incluye las rutas de
+     juego solo para Loader (sin tocar el classpath de la JVM del bridge).
+3. **Remapping**: para 26.3 el jar local está desobfuscado y los mods de Modrinth
+   inspeccionados usan esos nombres; no se necesita remapear. Si en el futuro se
+   soporta una versión ofuscada, habría que usar el mecanismo de mappings de Fabric
+   Loader (`MappingConfiguration` con el jar de mappings de esa versión y
+   `RuntimeModRemapper`/`fabric.remapClasspathFile`), manteniendo igualmente mappings
+   y jars fuera del repo.
+4. **Fabric API**: para mods que la declaran (`fabric-api: *`), decidir entre incluir
+   en runtime los módulos de Fabric API que el usuario instale (jars locales, nunca en
+   el repo) o escribir shims mínimos de las APIs usadas. Sin Mixin, los hooks que
+   Fabric API implementa con Mixin (por ejemplo `CommandRegistrationCallback`) no se
+   disparan; CIM registra directamente en `onInitialize` y WITS solo registra el
+   callback, así que el alcance real de cada mod en el bridge será distinto.
+
+### 10.6 Recomendación
+
+**Recomiendo Log Cleaner como primer mod real para la siguiente etapa.** Es el más
+pequeño (2 clases, 5 KB), no usa Mixin ni renderizado, no necesita clases de Minecraft
+ni Fabric API, y aun así ejercita un jar real de Modrinth, un entrypoint estático
+`Clase::metodo` adaptado por Fabric Loader, la API `FabricLoader.getConfigDir()` y una
+dependencia externa (Gson). Permite cerrar el circuito "jar real de mods →
+descubrimiento → `onInitialize` → log en `latest.log`" con cambios pequeños y sin
+mezclarlo con la resolución de clases de Minecraft. Si la siguiente etapa debe
+ejercitar sí o sí clases de Minecraft, **WITS** es el siguiente objetivo mínimo
+(4 clases, 2 clases de Fabric API) una vez resuelto el classpath local; **CIM** queda
+para después por su mayor superficie de registries/componentes de Minecraft.
