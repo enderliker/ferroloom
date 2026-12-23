@@ -94,11 +94,34 @@ impl EventResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemAction {
+    GiveItem {
+        item: String,
+        count: i64,
+    },
+    RemoveItem {
+        item: String,
+        count: i64,
+    },
+    PlaceBlock {
+        state: String,
+        pos: [i64; 3],
+        flags: i64,
+    },
+    Cooldown {
+        item: Option<String>,
+        group: Option<String>,
+        ticks: i64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemUseResponse {
     Ok {
         id: u64,
         result: String,
         messages: Vec<String>,
+        actions: Vec<ItemAction>,
     },
     Error {
         id: u64,
@@ -227,7 +250,14 @@ pub fn encode_event_request(
 }
 
 /// Encodes one `item_use_request` NDJSON line (without the trailing newline).
-pub fn encode_item_use_request(id: u64, item: &str, hand: &str, uuid: &str, name: &str) -> String {
+pub fn encode_item_use_request(
+    id: u64,
+    item: &str,
+    hand: &str,
+    uuid: &str,
+    name: &str,
+    player_pos: [i32; 3],
+) -> String {
     let mut out = String::new();
     out.push_str("{\"type\":\"item_use_request\",\"id\":");
     out.push_str(&id.to_string());
@@ -235,7 +265,13 @@ pub fn encode_item_use_request(id: u64, item: &str, hand: &str, uuid: &str, name
     push_json_string(&mut out, item);
     out.push_str(",\"hand\":");
     push_json_string(&mut out, hand);
-    out.push_str(",\"player\":{\"uuid\":");
+    out.push_str(",\"pos\":[");
+    out.push_str(&player_pos[0].to_string());
+    out.push(',');
+    out.push_str(&player_pos[1].to_string());
+    out.push(',');
+    out.push_str(&player_pos[2].to_string());
+    out.push_str("],\"player\":{\"uuid\":");
     push_json_string(&mut out, uuid);
     out.push_str(",\"name\":");
     push_json_string(&mut out, name);
@@ -512,6 +548,7 @@ pub fn parse_event(line: &str) -> Result<Event, ParseError> {
                     id,
                     result: string_field(&object, "result")?,
                     messages: string_array_field(&object, "messages")?,
+                    actions: item_actions_field(&object, "actions")?,
                 }),
                 "error" => Event::ItemUseResponse(ItemUseResponse::Error {
                     id,
@@ -595,6 +632,82 @@ fn string_array_field(
         Some(_) => Err(ParseError::new(format!("field {key:?} is not an array"))),
         None => Err(ParseError::new(format!("missing field {key:?}"))),
     }
+}
+
+fn item_actions_field(
+    object: &BTreeMap<String, Json>,
+    key: &str,
+) -> Result<Vec<ItemAction>, ParseError> {
+    let Some(Json::Array(values)) = object.get(key) else {
+        return Err(ParseError::new(format!("field {key:?} must be an array")));
+    };
+    let mut actions = Vec::with_capacity(values.len());
+    for value in values {
+        let Json::Object(action) = value else {
+            return Err(ParseError::new("item action must be an object"));
+        };
+        actions.push(match string_field(action, "kind")?.as_str() {
+            "give_item" => ItemAction::GiveItem {
+                item: string_field(action, "item")?,
+                count: integer_field(action, "count")?,
+            },
+            "remove_item" => ItemAction::RemoveItem {
+                item: string_field(action, "item")?,
+                count: integer_field(action, "count")?,
+            },
+            "place_block" => ItemAction::PlaceBlock {
+                state: string_field(action, "state")?,
+                pos: int3_field(action, "pos")?,
+                flags: integer_field(action, "flags")?,
+            },
+            "cooldown" => ItemAction::Cooldown {
+                item: optional_string_field(action, "item")?,
+                group: optional_string_field(action, "group")?,
+                ticks: integer_field(action, "ticks")?,
+            },
+            other => {
+                return Err(ParseError::new(format!(
+                    "unknown item action kind {other:?}"
+                )));
+            }
+        });
+    }
+    Ok(actions)
+}
+
+fn integer_field(object: &BTreeMap<String, Json>, key: &str) -> Result<i64, ParseError> {
+    match object.get(key) {
+        Some(Json::Number(value)) => value
+            .parse::<i64>()
+            .map_err(|_| ParseError::new(format!("field {key:?} is not an integer"))),
+        Some(_) => Err(ParseError::new(format!("field {key:?} is not a number"))),
+        None => Err(ParseError::new(format!("missing field {key:?}"))),
+    }
+}
+
+fn int3_field(object: &BTreeMap<String, Json>, key: &str) -> Result<[i64; 3], ParseError> {
+    let Some(Json::Array(values)) = object.get(key) else {
+        return Err(ParseError::new(format!(
+            "field {key:?} must be an array of 3 integers"
+        )));
+    };
+    if values.len() != 3 {
+        return Err(ParseError::new(format!(
+            "field {key:?} must be an array of 3 integers"
+        )));
+    }
+    let mut out = [0i64; 3];
+    for (index, value) in values.iter().enumerate() {
+        let Json::Number(number) = value else {
+            return Err(ParseError::new(format!(
+                "field {key:?} must contain only numbers"
+            )));
+        };
+        out[index] = number
+            .parse::<i64>()
+            .map_err(|_| ParseError::new(format!("field {key:?} has a non-integer")))?;
+    }
+    Ok(out)
 }
 
 fn number_field(object: &BTreeMap<String, Json>, key: &str) -> Result<u64, ParseError> {
@@ -959,13 +1072,33 @@ mod tests {
         );
         assert_eq!(
             parse_event(
-                r#"{"type":"item_use_response","id":9,"status":"ok","result":"success","messages":["La varita brilla"]}"#
+                r#"{"type":"item_use_response","id":9,"status":"ok","result":"success","messages":["La varita brilla"],"actions":[{"kind":"give_item","item":"minecraft:dirt","count":2},{"kind":"remove_item","item":"minecraft:stone","count":1},{"kind":"place_block","state":"minecraft:gold_block","pos":[11,64,20],"flags":3},{"kind":"cooldown","item":"ferroloom_content:ruby_wand","ticks":40}]}"#
             )
             .unwrap(),
             Event::ItemUseResponse(ItemUseResponse::Ok {
                 id: 9,
                 result: "success".to_owned(),
                 messages: vec!["La varita brilla".to_owned()],
+                actions: vec![
+                    ItemAction::GiveItem {
+                        item: "minecraft:dirt".to_owned(),
+                        count: 2,
+                    },
+                    ItemAction::RemoveItem {
+                        item: "minecraft:stone".to_owned(),
+                        count: 1,
+                    },
+                    ItemAction::PlaceBlock {
+                        state: "minecraft:gold_block".to_owned(),
+                        pos: [11, 64, 20],
+                        flags: 3,
+                    },
+                    ItemAction::Cooldown {
+                        item: Some("ferroloom_content:ruby_wand".to_owned()),
+                        group: None,
+                        ticks: 40,
+                    },
+                ],
             })
         );
         assert_eq!(
@@ -1119,8 +1252,9 @@ mod tests {
                 "main",
                 "069a79f4-44e9-4726-a5be-fca90e38aaf5",
                 "Ender",
+                [10, 64, -20],
             ),
-            r#"{"type":"item_use_request","id":5,"item":"ferroloom_content:ruby_wand","hand":"main","player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender"}}"#
+            r#"{"type":"item_use_request","id":5,"item":"ferroloom_content:ruby_wand","hand":"main","pos":[10,64,-20],"player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender"}}"#
         );
         assert!(validate_item_id("ferroloom_content:ruby_wand"));
         assert!(validate_item_id("a:b/c.d-e"));
@@ -1135,10 +1269,29 @@ mod tests {
             "x".repeat(MAX_ITEM_ID_BYTES)
         )));
         assert!(parse_event(r#"{"type":"fabric_item_behaviors","items":"wand"}"#).is_err());
-        assert!(parse_event(r#"{"type":"item_use_response","id":0,"status":"ok","result":"success","messages":[]}"#).is_err());
         assert!(
-            parse_event(r#"{"type":"item_use_response","id":1,"status":"ok","messages":[]}"#)
-                .is_err()
+            parse_event(
+                r#"{"type":"item_use_response","id":0,"status":"ok","result":"success","messages":[],"actions":[]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_event(
+                r#"{"type":"item_use_response","id":1,"status":"ok","messages":[],"actions":[]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_event(
+                r#"{"type":"item_use_response","id":1,"status":"ok","result":"success","messages":[],"actions":[{"kind":"give_item","item":"minecraft:dirt","count":"two"}]}"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_event(
+                r#"{"type":"item_use_response","id":1,"status":"ok","result":"success","messages":[],"actions":[{"kind":"place_block","state":"minecraft:stone","pos":[1,2],"flags":3}]}"#
+            )
+            .is_err()
         );
     }
 

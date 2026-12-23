@@ -6,6 +6,7 @@
 //! server hooks via `ServerHost::messages().console_log`. Errors are also written to
 //! stderr immediately so they survive if no world is ever opened.
 
+pub mod actions;
 pub mod bridge;
 pub mod config;
 pub mod ipc;
@@ -135,32 +136,90 @@ impl FerroLoom {
         let Some(runtime) = self.runtime.get() else {
             return;
         };
-        for delivery in
-            runtime.drain_item_use_work(Instant::now(), MAX_ITEM_USE_DELIVERIES_PER_TICK)
-        {
-            let Some(player) = host.player(delivery.player_uuid) else {
+        let tell = |host: &mut dyn ServerHost,
+                    runtime: &BridgeRuntime,
+                    uuid: u128,
+                    text: String| {
+            let Some(player) = host.player(uuid) else {
                 runtime.push_log(
                     LogLevel::Info,
-                    format!(
-                        "item use message discarded: player {} is no longer online",
-                        delivery.player_uuid
-                    ),
+                    format!("item use message discarded: player {uuid} is no longer online"),
                 );
-                continue;
+                return;
             };
-            match player.tell(host, Text::literal(delivery.text)) {
+            match player.tell(host, Text::literal(text)) {
                 Ok(true) => {}
                 Ok(false) => runtime.push_log(
                     LogLevel::Info,
-                    format!(
-                        "item use message not delivered: player {} is no longer online",
-                        delivery.player_uuid
-                    ),
+                    format!("item use message not delivered: player {uuid} is no longer online"),
                 ),
                 Err(refusal) => runtime.push_log(
                     LogLevel::Warn,
                     format!("item use message failed: {refusal:?}"),
                 ),
+            }
+        };
+        for delivery in
+            runtime.drain_item_use_work(Instant::now(), MAX_ITEM_USE_DELIVERIES_PER_TICK)
+        {
+            if !runtime.is_player_session_active(delivery.player_uuid, delivery.player_session) {
+                runtime.push_log(
+                    LogLevel::Info,
+                    format!(
+                        "item use delivery discarded: player {} changed session",
+                        delivery.player_uuid
+                    ),
+                );
+                continue;
+            }
+            let Some(player) = host.player(delivery.player_uuid) else {
+                runtime.push_log(
+                    LogLevel::Info,
+                    format!(
+                        "item use delivery discarded: player {} is no longer online",
+                        delivery.player_uuid
+                    ),
+                );
+                continue;
+            };
+            if !delivery.actions.is_empty() {
+                let Some(level) = player.level(host) else {
+                    runtime.push_log(
+                        LogLevel::Warn,
+                        format!(
+                            "item use actions rejected for {}: player level unavailable",
+                            delivery.player_uuid
+                        ),
+                    );
+                    tell(
+                        host,
+                        runtime,
+                        delivery.player_uuid,
+                        "[FerroLoom] acciones del ítem rechazadas: nivel no disponible".to_owned(),
+                    );
+                    continue;
+                };
+                if let Err(reason) =
+                    crate::actions::apply_actions(host, player, level, &delivery.actions)
+                {
+                    runtime.push_log(
+                        LogLevel::Warn,
+                        format!(
+                            "item use actions rejected for {}: {reason}",
+                            delivery.player_uuid
+                        ),
+                    );
+                    tell(
+                        host,
+                        runtime,
+                        delivery.player_uuid,
+                        format!("[FerroLoom] acciones del ítem rechazadas: {reason}"),
+                    );
+                    continue;
+                }
+            }
+            for message in delivery.messages {
+                tell(host, runtime, delivery.player_uuid, message);
             }
         }
     }
@@ -190,6 +249,13 @@ impl FerroLoom {
                     return Flow::Continue;
                 }
                 let uuid = event.click.player;
+                let Some(player_session) = runtime.current_player_session(uuid) else {
+                    runtime.push_log(
+                        LogLevel::Warn,
+                        format!("item use for {item} not dispatched: player session unavailable"),
+                    );
+                    return Flow::Continue;
+                };
                 let name = server_host
                     .player(uuid)
                     .and_then(|player| player.name(server_host))
@@ -198,7 +264,8 @@ impl FerroLoom {
                     Hand::Main => "main",
                     Hand::Off => "off",
                 };
-                match runtime.submit_item_use(&item, hand, uuid, &name) {
+                let pos = event.click.pos;
+                match runtime.submit_item_use(&item, hand, uuid, &name, pos, player_session) {
                     Ok(_) => {
                         // The native hook must answer synchronously; Java's Item.use runs
                         // asynchronously and its messages are delivered on a later tick.
@@ -208,7 +275,9 @@ impl FerroLoom {
                     Err(error) => {
                         if matches!(
                             error,
-                            ItemUseSubmitError::Unavailable | ItemUseSubmitError::Busy
+                            ItemUseSubmitError::Unavailable
+                                | ItemUseSubmitError::Busy
+                                | ItemUseSubmitError::NoSession
                         ) {
                             runtime.push_log(
                                 LogLevel::Warn,

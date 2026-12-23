@@ -126,7 +126,8 @@ final class Protocol {
         emit(sb.toString());
     }
 
-    void itemUseResponseOk(long id, String result, List<String> messages) {
+    void itemUseResponseOk(
+            long id, String result, List<String> messages, List<ItemAction> actions) {
         StringBuilder sb = new StringBuilder();
         sb.append("{\"type\":\"item_use_response\",\"id\":").append(id);
         sb.append(",\"status\":\"ok\",\"result\":").append(Json.quote(result));
@@ -138,6 +139,37 @@ final class Protocol {
             }
             first = false;
             sb.append(Json.quote(message));
+        }
+        sb.append("],\"actions\":[");
+        first = true;
+        for (ItemAction action : actions) {
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            sb.append("{\"kind\":").append(Json.quote(action.kind));
+            if (action.item != null) {
+                sb.append(",\"item\":").append(Json.quote(action.item));
+            }
+            if (action.group != null) {
+                sb.append(",\"group\":").append(Json.quote(action.group));
+            }
+            if (action.state != null) {
+                sb.append(",\"state\":").append(Json.quote(action.state));
+            }
+            if (ItemAction.GIVE_ITEM.equals(action.kind)
+                    || ItemAction.REMOVE_ITEM.equals(action.kind)) {
+                sb.append(",\"count\":").append(action.count);
+            }
+            if (ItemAction.PLACE_BLOCK.equals(action.kind)) {
+                sb.append(",\"pos\":[")
+                        .append(action.pos[0]).append(',').append(action.pos[1]).append(',')
+                        .append(action.pos[2]).append("],\"flags\":").append(action.flags);
+            }
+            if (ItemAction.COOLDOWN.equals(action.kind)) {
+                sb.append(",\"ticks\":").append(action.ticks);
+            }
+            sb.append('}');
         }
         sb.append("]}");
         emit(sb.toString());

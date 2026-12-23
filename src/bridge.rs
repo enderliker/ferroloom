@@ -16,7 +16,8 @@ use mod_api::CommandReplyHandle;
 
 use crate::config::Config;
 use crate::ipc::{
-    self, CommandResponse, Event, EventResponse, ItemUseResponse, LogLevel, PlayerEventKind,
+    self, CommandResponse, Event, EventResponse, ItemAction, ItemUseResponse, LogLevel,
+    PlayerEventKind,
 };
 
 pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -202,7 +203,9 @@ fn next_nonzero(counter: &mut u64) -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemUseDelivery {
     pub player_uuid: u128,
-    pub text: String,
+    pub player_session: u64,
+    pub messages: Vec<String>,
+    pub actions: Vec<ItemAction>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,6 +221,7 @@ pub enum ItemUseSubmitError {
 struct PendingItemUse {
     item: String,
     uuid: u128,
+    player_session: u64,
     deadline: Instant,
     world_session: u64,
 }
@@ -790,6 +794,20 @@ impl BridgeRuntime {
             .any(|candidate| candidate == item)
     }
 
+    /// The active join session of an online player, if any.
+    pub fn current_player_session(&self, uuid: u128) -> Option<u64> {
+        let events = lock(&self.events);
+        events
+            .player_sessions
+            .get(&uuid)
+            .filter(|record| record.active)
+            .map(|record| record.id)
+    }
+
+    pub fn is_player_session_active(&self, uuid: u128, session: u64) -> bool {
+        self.current_player_session(uuid) == Some(session)
+    }
+
     pub fn item_use_acceptance(&self, item: &str) -> Result<(), ItemUseSubmitError> {
         if self.state() != BridgeState::Ready {
             return Err(ItemUseSubmitError::Unavailable);
@@ -824,6 +842,8 @@ impl BridgeRuntime {
         hand: &str,
         uuid: u128,
         name: &str,
+        player_pos: [i32; 3],
+        player_session: u64,
     ) -> Result<u64, ItemUseSubmitError> {
         if self.state() != BridgeState::Ready {
             return Err(ItemUseSubmitError::Unavailable);
@@ -836,6 +856,9 @@ impl BridgeRuntime {
         }
         if !self.has_item_behavior(item) {
             return Err(ItemUseSubmitError::NotSupported);
+        }
+        if !self.is_player_session_active(uuid, player_session) {
+            return Err(ItemUseSubmitError::NoSession);
         }
         let control = lock(&self.control)
             .clone()
@@ -857,12 +880,20 @@ impl BridgeRuntime {
         }
         let id = item_uses.next_id();
         let session = item_uses.session;
-        let line = ipc::encode_item_use_request(id, item, hand, &ipc::format_uuid(uuid), &name);
+        let line = ipc::encode_item_use_request(
+            id,
+            item,
+            hand,
+            &ipc::format_uuid(uuid),
+            &name,
+            player_pos,
+        );
         item_uses.pending.insert(
             id,
             PendingItemUse {
                 item: item.to_owned(),
                 uuid,
+                player_session,
                 deadline: Instant::now() + ITEM_USE_TIMEOUT,
                 world_session: session,
             },
@@ -894,24 +925,37 @@ impl BridgeRuntime {
             );
             return;
         }
+        if !self.is_player_session_active(pending.uuid, pending.player_session) {
+            drop(item_uses);
+            self.push_log(
+                LogLevel::Info,
+                format!("item use response ignored: id={id} (stale player session)"),
+            );
+            return;
+        }
         match response {
             ItemUseResponse::Ok {
-                result, messages, ..
+                result,
+                messages,
+                actions,
+                ..
             } => {
                 let (result, _) = ipc::normalize_reply_text(&result, 64);
                 self.push_log(
                     LogLevel::Info,
                     format!(
-                        "item use ok: id={id} item={} result={} messages={}",
+                        "item use ok: id={id} item={} result={} messages={} actions={}",
                         pending.item,
                         if result.is_empty() {
                             "unknown"
                         } else {
                             &result
                         },
-                        messages.len()
+                        messages.len(),
+                        actions.len()
                     ),
                 );
+                let mut delivered_messages = Vec::new();
                 for raw in messages {
                     let (text, was_truncated) =
                         ipc::normalize_reply_text(&raw, ipc::MAX_REPLY_BYTES);
@@ -920,17 +964,21 @@ impl BridgeRuntime {
                             "item use response id={id} truncated to fit chat limit"
                         ));
                     }
-                    if text.is_empty() {
-                        continue;
+                    if !text.is_empty() {
+                        delivered_messages.push(text);
                     }
+                }
+                if !delivered_messages.is_empty() || !actions.is_empty() {
                     if item_uses.deliveries.len() >= ITEM_USE_DELIVERIES_MAX {
                         warning = Some(format!("item use delivery queue full; dropping id={id}"));
-                        break;
+                    } else {
+                        item_uses.deliveries.push_back(ItemUseDelivery {
+                            player_uuid: pending.uuid,
+                            player_session: pending.player_session,
+                            messages: delivered_messages,
+                            actions,
+                        });
                     }
-                    item_uses.deliveries.push_back(ItemUseDelivery {
-                        player_uuid: pending.uuid,
-                        text,
-                    });
                 }
             }
             ItemUseResponse::Error { code, message, .. } => {
@@ -956,7 +1004,9 @@ impl BridgeRuntime {
                 if item_uses.deliveries.len() < ITEM_USE_DELIVERIES_MAX {
                     item_uses.deliveries.push_back(ItemUseDelivery {
                         player_uuid: pending.uuid,
-                        text: line,
+                        player_session: pending.player_session,
+                        messages: vec![line],
+                        actions: Vec::new(),
                     });
                 } else {
                     warning = Some(format!("item use delivery queue full; dropping id={id}"));
@@ -990,21 +1040,36 @@ impl BridgeRuntime {
                 if item_uses.deliveries.len() < ITEM_USE_DELIVERIES_MAX {
                     item_uses.deliveries.push_back(ItemUseDelivery {
                         player_uuid: pending.uuid,
-                        text: "[FerroLoom] el uso de ítem no respondió a tiempo".to_owned(),
+                        player_session: pending.player_session,
+                        messages: vec![
+                            "[FerroLoom] el uso de ítem no respondió a tiempo".to_owned(),
+                        ],
+                        actions: Vec::new(),
                     });
                 }
             }
         }
         let mut out = Vec::new();
+        let mut stale = 0usize;
         while out.len() < max {
             let Some(delivery) = item_uses.deliveries.pop_front() else {
                 break;
             };
-            out.push(delivery);
+            if self.is_player_session_active(delivery.player_uuid, delivery.player_session) {
+                out.push(delivery);
+            } else {
+                stale += 1;
+            }
         }
         drop(item_uses);
         for line in timeouts {
             self.push_log(LogLevel::Warn, line);
+        }
+        if stale > 0 {
+            self.push_log(
+                LogLevel::Info,
+                format!("item use delivery discarded: {stale} stale player session(s)"),
+            );
         }
         out
     }
@@ -2682,9 +2747,22 @@ mod tests {
 
         runtime.begin_server_session();
         let uuid = 0x069a79f4_44e9_4726_a5be_fca90e38aaf5;
+        runtime
+            .submit_player_event(PlayerEventKind::Join, uuid, "Ender")
+            .expect("join player");
+        let player_session = runtime
+            .current_player_session(uuid)
+            .expect("player session");
         let started = Instant::now();
         let id = runtime
-            .submit_item_use("ferroloom_content:ruby_wand", "main", uuid, "Ender")
+            .submit_item_use(
+                "ferroloom_content:ruby_wand",
+                "main",
+                uuid,
+                "Ender",
+                [10, 64, 20],
+                player_session,
+            )
             .expect("submit item use");
         assert!(
             started.elapsed() < Duration::from_secs(1),
@@ -2692,18 +2770,35 @@ mod tests {
         );
         assert_eq!(id, 1);
 
+        let action = ItemAction::GiveItem {
+            item: "ferroloom_content:ruby".to_owned(),
+            count: 1,
+        };
         runtime.handle_item_use_response(ItemUseResponse::Ok {
             id,
             result: "success".to_owned(),
             messages: vec!["La varita de rubí brilla para Ender".to_owned()],
+            actions: vec![action.clone()],
         });
         let deliveries = runtime.drain_item_use_work(Instant::now(), 32);
         assert_eq!(deliveries.len(), 1);
         assert_eq!(deliveries[0].player_uuid, uuid);
-        assert_eq!(deliveries[0].text, "La varita de rubí brilla para Ender");
+        assert_eq!(deliveries[0].player_session, player_session);
+        assert_eq!(
+            deliveries[0].messages,
+            vec!["La varita de rubí brilla para Ender".to_owned()]
+        );
+        assert_eq!(deliveries[0].actions, vec![action]);
 
         let id = runtime
-            .submit_item_use("ferroloom_content:ruby_wand", "off", uuid, "Ender")
+            .submit_item_use(
+                "ferroloom_content:ruby_wand",
+                "off",
+                uuid,
+                "Ender",
+                [10, 64, 20],
+                player_session,
+            )
             .expect("submit unsupported item use");
         runtime.handle_item_use_response(ItemUseResponse::Error {
             id,
@@ -2713,8 +2808,9 @@ mod tests {
         let deliveries = runtime.drain_item_use_work(Instant::now(), 32);
         assert_eq!(deliveries.len(), 1);
         assert_eq!(deliveries[0].player_uuid, uuid);
-        assert!(deliveries[0].text.contains("UNSUPPORTED_CONTEXT"));
-        assert!(deliveries[0].text.contains("level.getBlockState"));
+        assert!(deliveries[0].messages[0].contains("UNSUPPORTED_CONTEXT"));
+        assert!(deliveries[0].messages[0].contains("level.getBlockState"));
+        assert!(deliveries[0].actions.is_empty());
         let logs = runtime.drain_logs();
         assert!(logs.iter().any(|entry| {
             entry.line.contains("item use error")
@@ -2723,7 +2819,14 @@ mod tests {
         }));
 
         assert_eq!(
-            runtime.submit_item_use("minecraft:stick", "main", uuid, "Ender"),
+            runtime.submit_item_use(
+                "minecraft:stick",
+                "main",
+                uuid,
+                "Ender",
+                [10, 64, 20],
+                player_session,
+            ),
             Err(ItemUseSubmitError::NotSupported)
         );
         finish_fake_bridge(&runtime, handle);
@@ -2742,27 +2845,73 @@ mod tests {
         runtime.handle_fabric_item_behaviors(vec!["ferroloom_content:ruby_wand".to_owned()]);
         runtime.begin_server_session();
         let uuid = 1;
+        runtime
+            .submit_player_event(PlayerEventKind::Join, uuid, "Ender")
+            .expect("join player");
+        let player_session = runtime
+            .current_player_session(uuid)
+            .expect("player session");
         let first = runtime
-            .submit_item_use("ferroloom_content:ruby_wand", "main", uuid, "Ender")
+            .submit_item_use(
+                "ferroloom_content:ruby_wand",
+                "main",
+                uuid,
+                "Ender",
+                [0, 64, 0],
+                player_session,
+            )
             .expect("submit first");
         let deliveries = runtime.drain_item_use_work(Instant::now() + Duration::from_secs(10), 32);
         assert_eq!(deliveries.len(), 1);
-        assert!(deliveries[0].text.contains("no respondió a tiempo"));
+        assert!(deliveries[0].messages[0].contains("no respondió a tiempo"));
 
         let pending = runtime
-            .submit_item_use("ferroloom_content:ruby_wand", "main", uuid, "Ender")
+            .submit_item_use(
+                "ferroloom_content:ruby_wand",
+                "main",
+                uuid,
+                "Ender",
+                [0, 64, 0],
+                player_session,
+            )
             .expect("submit pending");
-        runtime.end_server_session();
-        assert!(runtime.drain_item_use_work(Instant::now(), 32).is_empty());
+        // Leave and rejoin with the same UUID: the old response must be discarded.
+        runtime
+            .submit_player_event(PlayerEventKind::Leave, uuid, "Ender")
+            .expect("leave player");
+        runtime
+            .submit_player_event(PlayerEventKind::Join, uuid, "Ender")
+            .expect("rejoin player");
         runtime.handle_item_use_response(ItemUseResponse::Ok {
             id: pending,
             result: "success".to_owned(),
             messages: vec!["stale".to_owned()],
+            actions: Vec::new(),
         });
         assert!(runtime.drain_item_use_work(Instant::now(), 32).is_empty());
+        assert!(
+            runtime
+                .drain_logs()
+                .iter()
+                .any(|entry| { entry.line.contains("stale player session") })
+        );
+
+        runtime.end_server_session();
+        assert!(runtime.drain_item_use_work(Instant::now(), 32).is_empty());
         runtime.begin_server_session();
+        runtime
+            .submit_player_event(PlayerEventKind::Join, uuid, "Ender")
+            .expect("join player in next world");
+        let next_session = runtime.current_player_session(uuid).expect("next session");
         let next = runtime
-            .submit_item_use("ferroloom_content:ruby_wand", "main", uuid, "Ender")
+            .submit_item_use(
+                "ferroloom_content:ruby_wand",
+                "main",
+                uuid,
+                "Ender",
+                [0, 64, 0],
+                next_session,
+            )
             .expect("submit next");
         assert!(next > first, "item-use ids must not be reused");
         finish_fake_bridge(&runtime, handle);

@@ -7,9 +7,11 @@ import java.util.List;
 public final class ItemUseOutcome {
     public final String result;
     public final List<String> messages;
+    public final List<ItemAction> actions;
 
-    public ItemUseOutcome(String result, List<String> messages) {
+    public ItemUseOutcome(String result, List<String> messages, List<ItemAction> actions) {
         this.result = result;
         this.messages = new ArrayList<>(messages);
+        this.actions = new ArrayList<>(actions);
     }
 }

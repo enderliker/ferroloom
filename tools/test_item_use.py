@@ -49,6 +49,7 @@ def send_item_use(
                 "id": request_id,
                 "item": item,
                 "hand": hand,
+                "pos": [10, 64, 20],
                 "player": {"uuid": PLAYER_UUID, "name": name},
             }
         )
@@ -95,6 +96,29 @@ def main() -> None:
             assert response["messages"] == [
                 f"Ruby wand (main) used by Tester {PLAYER_UUID}"
             ], response
+            assert response["actions"] == [
+                {
+                    "kind": "give_item",
+                    "item": f"{MOD_ID}:give_item",
+                    "count": 2,
+                },
+                {
+                    "kind": "remove_item",
+                    "item": f"{MOD_ID}:consume_item",
+                    "count": 1,
+                },
+                {
+                    "kind": "place_block",
+                    "state": "minecraft:gold_block",
+                    "pos": [11, 64, 20],
+                    "flags": 3,
+                },
+                {
+                    "kind": "cooldown",
+                    "item": f"{MOD_ID}:ruby_wand",
+                    "ticks": 40,
+                },
+            ], response
 
             send_item_use(process, 2, f"{MOD_ID}:ruby_wand", hand="off", name="Ada")
             response = process.wait_for(
@@ -105,6 +129,7 @@ def main() -> None:
             assert response["messages"] == [
                 f"Ruby wand (off) used by Ada {PLAYER_UUID}"
             ], response
+            assert len(response["actions"]) == 4, response
 
             send_item_use(process, 3, f"{MOD_ID}:bad_world_wand")
             response = process.wait_for(
@@ -123,7 +148,7 @@ def main() -> None:
             )
             assert response["status"] == "error", response
             assert response["code"] == "UNSUPPORTED_CONTEXT", response
-            assert "player.getInventory" in response["message"], response
+            assert "inventory.getItem" in response["message"], response
             assert "not supported" in response["message"], response
 
             send_item_use(process, 5, f"{MOD_ID}:missing_item")
@@ -152,6 +177,29 @@ def main() -> None:
             assert response["status"] == "ok", response
             assert response["messages"] == [
                 f"Ruby wand (main) used by Tester {PLAYER_UUID}"
+            ], response
+            assert response["actions"] == [
+                {
+                    "kind": "give_item",
+                    "item": f"{MOD_ID}:give_item",
+                    "count": 2,
+                },
+                {
+                    "kind": "remove_item",
+                    "item": f"{MOD_ID}:consume_item",
+                    "count": 1,
+                },
+                {
+                    "kind": "place_block",
+                    "state": "minecraft:gold_block",
+                    "pos": [11, 64, 20],
+                    "flags": 3,
+                },
+                {
+                    "kind": "cooldown",
+                    "item": f"{MOD_ID}:ruby_wand",
+                    "ticks": 40,
+                },
             ], response
 
             process.send('{"type":"shutdown"}\n')

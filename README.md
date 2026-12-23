@@ -13,7 +13,9 @@ Este repositorio contiene el **primer hito**:
 - Bridge Java (`bridge/`) con protocolo NDJSON v5 por stdout, logs por stderr y cierre
   por `shutdown`/EOF; API Java mínima `dev.ferroloom.api` para comandos y eventos de
   entrada/salida de jugadores. También ejecuta el `Item.use` real de ítems Fabric con
-  un clic derecho interceptado por el mod nativo (Tarea 13, sección 19 de `PLAN.md`).
+  un clic derecho interceptado por el mod nativo y aplica las acciones diferidas que
+  propone (dar/quitar ítems, colocar bloques, cooldown) en el hilo del servidor
+  (Tareas 13 y 14, secciones 19 y 20 de `PLAN.md`).
 - Mod Fabric de ejemplo (`examples/fabric-mod/`) que registra el comando `/floom hello
   <nombre>` (`/floom hello Ender` → `Hello, Ender!`) y saluda en el chat al entrar al
   mundo (`Welcome, <jugador>!`).
@@ -48,8 +50,16 @@ Detalle de arquitectura, decisiones y verificaciones: [`PLAN.md`](PLAN.md) y
   (sección 19) añade `ferroloom_content:ruby_wand`: al hacer clic derecho, el hook
   nativo `right_click_item` encola una petición al bridge y el Java real ejecuta
   `Item.use` sobre un contexto mínimo de jugador/mundo; el mensaje capturado se entrega
-  solo al jugador que hizo clic. Si el mod toca jugador/mundo no soportados, falla con
-  un error claro sin tumbar el bridge. Los `.hmod` generados van a
+  solo al jugador que hizo clic. La Tarea 14 (sección 20) amplía ese contexto para que
+  el `Item.use` proponga acciones con APIs reales de Minecraft
+  (`Inventory.placeItemBackInInventory`/`add`, `Inventory.removeItem`,
+  `Level.setBlock`, `ItemCooldowns.addCooldown`): la varita da 1 rubí, coloca
+  `ferroloom_content:ruby_ore` en el bloque encima del jugador (solo si es aire) y
+  aplica un cooldown de 40 ticks. Horizon valida el lote completo y lo aplica en el
+  hilo del servidor con transacción; si algo no cuadra no aplica nada y avisa al
+  jugador. Las lecturas reales no modeladas (`level.getBlockState`,
+  `player.getInventory().getItem`, `isOnCooldown`, etc.) siguen fallando con
+  `UNSUPPORTED_CONTEXT` sin tumbar el bridge. Los `.hmod` generados van a
   `build/generated-content/` y no se versionan. No es soporte completo: no hay Mixin,
   ni comportamiento arbitrario, ni contexto real de jugador/mundo/servidor, y las
   clases de bloque/estados no representables se avisan y se omiten.
@@ -138,10 +148,11 @@ Resultados esperados:
 - `tools/test_bridge.py`: `All 8 bridge tests passed.`
 - `tools/test_item_use.py`: `Java item-use bridge test passed.` (requiere el jar local
   de Minecraft 26.3; ejecuta `Item.use` real, los ítems sin override no se anuncian y
-  un acceso no soportado devuelve `UNSUPPORTED_CONTEXT` sin tumbar el bridge).
+  un acceso no soportado devuelve `UNSUPPORTED_CONTEXT` sin tumbar el bridge; también
+  comprueba las acciones `give_item`/`remove_item`/`place_block`/`cooldown`).
 - `python3 tools/test_sync_content_mods.py`: prueba de la sincronización de contenido
   (requiere el jar local de Minecraft 26.3 y `cargo horizon-mod`).
-- `cargo test`: 42 tests pasan. Los tests de integración
+- `cargo test`: 45 tests pasan. Los tests de integración
   `full_flow_with_example_mod_logs_and_shuts_down_cleanly`,
   `full_flow_command_round_trip_with_example_mod` y
   `full_flow_player_join_event_before_ready_with_example_mod` lanzan la JVM real y
@@ -223,13 +234,16 @@ comandos de Cargo.
    <instancia> --world <nombre-nuevo>`.
 
    En el mundo, `/give @s ferroloom_content:ruby_wand 1` y clic derecho ejecutan el
-   `Item.use` Java de la varita y muestran solo a ese jugador
-   `La varita de rubí brilla para <jugador>`. El hook `right_click_item` cancela la
-   acción nativa, encola la petición sin bloquear el hilo del servidor y entrega los
-   mensajes en `server_tick` con `PlayerRef::tell`. El contexto Java mínimo soporta
-   mensajes/identidad del jugador y `level.isClientSide()`/`dimension()`; cualquier
-   otro acceso a jugador o mundo falla con un mensaje claro (`UNSUPPORTED_CONTEXT`)
-   sin tumbar el bridge.
+   `Item.use` Java de la varita: recibe un rubí, aparece `ferroloom_content:ruby_ore`
+   en el bloque encima de sus pies (si era aire), se aplica un cooldown de 40 ticks y
+   se muestra solo a ese jugador `La varita de rubí brilla para <jugador>`. El hook
+   `right_click_item` cancela la acción nativa y encola la petición sin bloquear el
+   hilo del servidor; `server_tick` valida la sesión del jugador, aplica el lote de
+   acciones en el servidor y entrega los mensajes con `PlayerRef::tell`. El contexto
+   Java mínimo soporta mensajes/identidad/posición de pies del jugador,
+   `level.isClientSide()`/`dimension()` y las escrituras diferidas de inventario,
+   bloque y cooldown; cualquier lectura real de jugador o mundo no modelada falla con
+   un mensaje claro (`UNSUPPORTED_CONTEXT`) sin tumbar el bridge.
 
    En el mundo, `/floom hello Ender` llega al mod Java de ejemplo y su respuesta
    `Hello, Ender!` aparece en el chat. El registro de comandos es genérico

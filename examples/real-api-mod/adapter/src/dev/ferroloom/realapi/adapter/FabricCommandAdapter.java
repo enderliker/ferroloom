@@ -77,7 +77,7 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
 
     private final List<String> capturedMessages = new ArrayList<>();
     private CommandDispatcher<CommandSourceStack> dispatcher;
-    private boolean componentsBound;
+    private final Set<String> boundComponentNamespaces = new LinkedHashSet<>();
 
     @Override
     public void bootstrap() {
@@ -169,7 +169,9 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
     }
 
     private void bindComponents(Collection<String> namespaces) throws Exception {
-        if (componentsBound) {
+        Set<String> missing = new LinkedHashSet<>(namespaces);
+        missing.removeAll(boundComponentNamespaces);
+        if (missing.isEmpty()) {
             return;
         }
         DataComponentInitializers all = BuiltInRegistries.DATA_COMPONENT_INITIALIZERS;
@@ -184,7 +186,7 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                 keyField.setAccessible(true);
             }
             ResourceKey<?> key = (ResourceKey<?>) keyField.get(entry);
-            if (key != null && namespaces.contains(key.identifier().getNamespace())) {
+            if (key != null && missing.contains(key.identifier().getNamespace())) {
                 selected.add(entry);
             }
         }
@@ -199,7 +201,7 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
         for (DataComponentInitializers.PendingComponents<?> components : pending) {
             components.apply();
         }
-        componentsBound = true;
+        boundComponentNamespaces.addAll(missing);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -479,7 +481,8 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
     }
 
     @Override
-    public List<String> collectItemBehaviors(Collection<String> namespaces) {
+    public List<String> collectItemBehaviors(Collection<String> namespaces) throws Exception {
+        bindComponents(namespaces);
         List<String> result = new ArrayList<>();
         for (Map.Entry<ResourceKey<Item>, Item> entry : BuiltInRegistries.ITEM.entrySet()) {
             Identifier id = entry.getKey().identifier();
@@ -505,7 +508,8 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
 
     @Override
     public ItemUseOutcome useItem(
-            String itemId, String hand, UUID playerUuid, String playerName) throws Exception {
+            String itemId, String hand, UUID playerUuid, String playerName, int[] playerPos)
+            throws Exception {
         Item item = null;
         for (Map.Entry<ResourceKey<Item>, Item> entry : BuiltInRegistries.ITEM.entrySet()) {
             if (entry.getKey().identifier().toString().equals(itemId)) {
@@ -516,9 +520,13 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
         if (item == null) {
             throw new IllegalArgumentException("item is not registered in the Java bridge: " + itemId);
         }
+        int colon = itemId.indexOf(':');
+        if (colon > 0) {
+            bindComponents(Set.of(itemId.substring(0, colon)));
+        }
         InteractionHand interactionHand =
                 "off".equals(hand) ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
-        return JavaItemContext.invoke(item, interactionHand, playerUuid, playerName);
+        return JavaItemContext.invoke(item, interactionHand, playerUuid, playerName, playerPos);
     }
 
     private static String templateForItem(Item item) {

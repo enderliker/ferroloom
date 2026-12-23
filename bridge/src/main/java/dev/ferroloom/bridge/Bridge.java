@@ -81,6 +81,7 @@ final class Bridge {
     private static final int MAX_EVENT_MESSAGES = 16;
     private static final int MAX_ITEM_ID_BYTES = 128;
     private static final int MAX_ITEM_USE_MESSAGES = 16;
+    private static final int MAX_ITEM_ACTIONS = 16;
 
     private final BridgeOptions options;
     private final Protocol protocol;
@@ -798,7 +799,7 @@ final class Bridge {
     }
 
     private record ItemUseRequest(
-            long id, String item, String hand, UUID playerUuid, String playerName) {
+            long id, String item, String hand, UUID playerUuid, String playerName, int[] playerPos) {
     }
 
     private void handleItemUseRequest(JsonObject object) {
@@ -841,7 +842,29 @@ final class Bridge {
                     || playerName.codePoints().anyMatch(Character::isISOControl)) {
                 throw new IllegalArgumentException("player.name is invalid");
             }
-            request = new ItemUseRequest(id, item, hand, playerUuid, playerName);
+            JsonElement posElement = object.get("pos");
+            if (posElement == null || !posElement.isJsonArray()) {
+                throw new IllegalArgumentException("pos must be an array of 3 integers");
+            }
+            JsonArray posArray = posElement.getAsJsonArray();
+            if (posArray.size() != 3) {
+                throw new IllegalArgumentException("pos must be an array of 3 integers");
+            }
+            int[] playerPos = new int[3];
+            for (int index = 0; index < 3; index++) {
+                JsonElement coordinate = posArray.get(index);
+                if (coordinate == null || !coordinate.isJsonPrimitive()
+                        || !coordinate.getAsJsonPrimitive().isNumber()) {
+                    throw new IllegalArgumentException("pos must be an array of 3 integers");
+                }
+                try {
+                    BigInteger value = coordinate.getAsBigInteger();
+                    playerPos[index] = value.intValueExact();
+                } catch (ArithmeticException | NumberFormatException e) {
+                    throw new IllegalArgumentException("pos coordinate is outside int range");
+                }
+            }
+            request = new ItemUseRequest(id, item, hand, playerUuid, playerName, playerPos);
         } catch (IllegalArgumentException e) {
             String message = e.getMessage() == null ? "invalid item_use_request" : e.getMessage();
             protocol.itemUseResponseError(id, "BAD_REQUEST", normalize(message, MAX_ERROR_BYTES).text());
@@ -867,10 +890,29 @@ final class Bridge {
     private void executeItemUse(ItemUseRequest request) {
         try {
             ItemUseOutcome outcome = fabricContentBridge.useItem(
-                    request.item(), request.hand(), request.playerUuid(), request.playerName());
+                    request.item(),
+                    request.hand(),
+                    request.playerUuid(),
+                    request.playerName(),
+                    request.playerPos());
+            String result = normalize(outcome.result == null ? "unknown" : outcome.result, 64).text();
+            List<ItemAction> actions = new ArrayList<>();
+            if (outcome.actions != null) {
+                for (ItemAction action : outcome.actions) {
+                    if (action == null) {
+                        continue;
+                    }
+                    if (actions.size() >= MAX_ITEM_ACTIONS) {
+                        throw new IllegalArgumentException(
+                                "Item.use proposed more than " + MAX_ITEM_ACTIONS + " actions");
+                    }
+                    actions.add(action);
+                }
+            }
             List<String> messages = new ArrayList<>();
             int used = 0;
-            int budget = MAX_PROTOCOL_LINE_BYTES - 512;
+            // Reserve room for the envelope and up to 512 encoded bytes per action.
+            int budget = MAX_PROTOCOL_LINE_BYTES - 1024 - actions.size() * 512;
             for (String raw : outcome.messages) {
                 if (raw == null) {
                     continue;
@@ -891,8 +933,7 @@ final class Bridge {
                 messages.add(normalized.text());
                 used += size;
             }
-            String result = normalize(outcome.result == null ? "unknown" : outcome.result, 64).text();
-            protocol.itemUseResponseOk(request.id(), result, messages);
+            protocol.itemUseResponseOk(request.id(), result, messages, actions);
         } catch (ItemUseUnsupportedException e) {
             String detail = e.getMessage() == null
                     ? "Item.use used unsupported player/world state"

@@ -2532,3 +2532,200 @@ de juego real recibe `UNSUPPORTED_CONTEXT`.
 - La lista de ítems con comportamiento se fija al arrancar el bridge; añadir o cambiar
   un mod requiere reiniciar. No hay ejecución en cliente de Minecraft real ni
   predicción fiel del balanceo/resultado; el cliente solo cancela con `Consume`.
+
+Nota: la Tarea 14 (sección 20) amplía esta lista con acciones diferidas de inventario,
+bloque y cooldown; las lecturas reales no modeladas siguen fallando claro.
+
+## 20. Tarea 14: acciones de vuelta desde `Item.use` (dar/quitar ítems, colocar bloque y cooldown)
+
+Fecha: 2026-12-23. Objetivo: que el `Item.use` Java real pueda dar o quitar ítems al
+jugador que hizo clic, colocar un bloque cerca de él y aplicar un cooldown usando APIs
+reales de Minecraft/Fabric, sin añadir una API propia de FerroLoom en el mod de
+contenido. Horizon valida y aplica el lote en el hilo del servidor. No se cambió el pin
+de Horizon (`c666da0`); los jars de Minecraft/Fabric API solo se leyeron en solo
+lectura; los `.hmod` y artefactos generados no se versionan.
+
+### 20.1 Llamadas representables y límites propuestos antes de programar
+
+Se decidió modelar únicamente **escrituras diferidas** que Java propone y que Horizon
+puede validar contra el estado real del servidor:
+
+- `player.blockPosition()`: posición del bloque de los pies, tomada del `event.click.pos`
+  real del hook `right_click_item`.
+- `player.getInventory().placeItemBackInInventory(ItemStack, Prediction)` y
+  `player.getInventory().add(ItemStack)`: proponen `give_item` con id de ítem y
+  cantidad. El `boolean` de `add` significa “encolado en el lote”, no confirmación del
+  mundo.
+- `player.getInventory().removeItem(ItemStack)`: propone `remove_item` con id y
+  cantidad.
+- `level.setBlock(BlockPos, BlockState, int flags)`: propone `place_block` con el
+  block state serializado (`id` o `id[prop=valor,...]` ordenado), posición y flags. El
+  `boolean` significa “encolado para validar en servidor”, no que el bloque ya cambió.
+- `player.getCooldowns().addCooldown(ItemStack, int)` y
+  `addCooldown(Identifier group, int)`: proponen `cooldown` con ítem o grupo y ticks.
+
+Las **lecturas reales** de jugador, inventario o mundo que el contexto no conoce no se
+inventan: `level.getBlockState`, `getBlockEntity`, `isLoaded`, `getFluidState`,
+`getServer`, `getInventory().getItem`/`getContainerSize`/`contains`/`countItem`,
+`getCooldowns().isOnCooldown`/`getCooldownPercent`/`getCooldownGroup`/`removeCooldown`,
+`getItemInHand`, `isCreative`, `isSpectator`, etc. fallan con
+`UNSUPPORTED_CONTEXT` y un mensaje explícito; un `Item.use` que necesite leer un
+resultado no modelado no se ejecuta a medias. Los stacks con componentes parcheados
+(daño/NBT) y los block states con propiedades no serializables se rechazan.
+
+Límites fijados para el lote devuelto por una petición:
+
+- máximo 16 acciones por petición; cada cantidad de ítems en `1..=64` y sin superar el
+  tamaño máximo de stack del ítem; suma total de ítems (`give` + `remove`) <= 256;
+- cooldown de `1..=72_000` ticks; exactamente uno de `item` o `group`; grupo válido con
+  namespace; ticks de flags de bloque solo entre los bits conocidos de
+  `BlockUpdateFlags`;
+- bloque a colocar a distancia <= 8 en cada eje respecto al jugador, cargado y dentro de
+  los límites del mundo, con estado no-aire y solo si el bloque actual es aire (nunca
+  se sobrescribe un bloque no-aire); posiciones duplicadas rechazadas;
+- el jugador debe estar vivo, con inventario y nivel disponibles, y seguir en la misma
+  sesión de jugador; se valida todo el lote antes de aplicar nada y cualquier fallo
+  rechaza el lote completo (sin acciones a medias ni mensaje de éxito);
+- las respuestas tardías o de una sesión de jugador cerrada/antigua se descartan; el
+  servidor nunca espera a Java.
+
+### 20.2 Implementación
+
+- **Java bridge** (`bridge/`):
+  - `ItemAction` (nuevo) representa las cuatro acciones (`give_item`, `remove_item`,
+    `place_block`, `cooldown`); `ItemUseOutcome` incluye `List<ItemAction> actions`.
+  - `ItemUseRequest` incluye `pos:[x,y,z]` obligatorio y validado; `item_use_response`
+    `ok` incluye `actions` (máximo 16) con los campos de cada acción. El presupuesto de
+    mensajes reserva espacio para el sobre y hasta 512 bytes codificados por acción para
+    no superar `MAX_PROTOCOL_LINE_BYTES` (16 KiB).
+  - `JavaItemContext` amplía el contexto con `ContextInventory` (captura `add`,
+    `placeItemBackInInventory` y `removeItem`; lecturas no soportadas fallan claro),
+    `ContextCooldowns` (captura `addCooldown` por stack o grupo; lecturas/borrado no
+    soportados fallan), `ContextLevel.setBlock` (serializa el estado por defecto y
+    encola `place_block`), `ContextPlayer.blockPosition` real y `getInventory`/
+    `getCooldowns`. Sigue rechazando cualquier lectura real no modelada.
+  - `FabricCommandAdapter.collectItemBehaviors` y `useItem` enlazan los componentes por
+    defecto de los namespaces de los mods antes de ejecutar `Item.use` (necesario en el
+    harness sin mundo real para construir `ItemStack` de ítems del mod; en el juego real
+    los componentes ya están enlazados). `FabricContentBridge.useItem` y
+    `FabricCommandAdapter` reciben `playerPos`.
+- **Mod nativo Rust**:
+  - `src/ipc.rs`: `ItemAction`, parseo de `pos` en `item_use_request`, parseo de
+    `actions` en `item_use_response`, `encode_item_use_request` con `player_pos` y tests
+    de ida/vuelta y rechazo de acciones mal formadas. El protocolo sigue siendo v5 con
+    ambos lados actualizados a la vez.
+  - `src/actions.rs` (nuevo): validación estricta de todas las acciones y límites
+    anteriores, resolución de `ItemKey`/`BlockState` con `Identifier`/`host.item_key`/
+    `host.block_state_id`, comprobación de aire con `host.block_states().is_air`,
+    aplicación en `host.transaction` (inventario y cooldowns con API de servidor),
+    rollback explícito de bloques colocados y cooldowns si una acción posterior falla
+    (la transacción revierte el inventario). `apply_remove` recorre slots y ajusta
+    cantidades con `set_inventory_slot`; el inventario se valida antes del lote.
+  - `src/bridge.rs`: `ItemUseDelivery` lleva `player_uuid`, `player_session`,
+    `messages` y `actions`; `PendingItemUse` guarda la sesión de jugador y
+    `submit_item_use` recibe posición y sesión. `current_player_session`/
+    `is_player_session_active` usan `EventState::player_sessions`; se descartan
+    respuestas de sesión cerrada o antigua, timeouts/errores generan solo mensaje y
+    nunca acciones, y `drain_item_use_work` descarta entregas de sesiones viejas.
+  - `src/lib.rs`: `right_click_item` obtiene la sesión activa del jugador, pasa
+    `event.click.pos` y no despacha sin sesión; `drain_item_use_deliveries` comprueba
+    sesión activa, aplica primero `actions::apply_actions` en el hilo del servidor y
+    solo si todo el lote pasa entrega los mensajes con `player.tell`; si falla, muestra
+    `[FerroLoom] acciones del ítem rechazadas: <motivo>` y no entrega los mensajes de
+    éxito.
+- **Mod de ejemplo** (`examples/content-mod`): `RubyWandItem.use` usa
+  `player.getInventory().placeItemBackInInventory(new ItemStack(RUBY, 1),
+  Prediction.SERVER_ONLY)`, `level.setBlock(player.blockPosition().above(),
+  RUBY_ORE.defaultBlockState(), 3)`,
+  `player.getCooldowns().addCooldown(new ItemStack(this), 40)` y el mensaje existente
+  `La varita de rubí brilla para <jugador>`. El `.hmod` sigue siendo de contenido; no se
+  añadió ninguna API propia de FerroLoom al mod.
+- **Fixture de pruebas** (`tests/fixtures/item-behavior`): la varita propone
+  `give_item` de `ferroloom_itemtest:give_item` x2, `remove_item` de
+  `ferroloom_itemtest:consume_item` x1, `place_block` de `minecraft:gold_block` al este
+  y `cooldown` de su propio ítem a 40 ticks; `bad_player_wand` usa
+  `getInventory().getItem(0)` como lectura no soportada. `tools/test_item_use.py`
+  comprueba `pos` y las acciones serializadas.
+
+### 20.3 Pruebas ejecutadas y verificación en instancia temporal
+
+- `cargo test --offline`: 45 tests pasan (incluidos 3 nuevos de `actions`: flags de
+  bloque, distancia por eje y validación de grupos de cooldown).
+  `cargo fmt -- --check` y `cargo clippy --offline --all-targets -- -D warnings`
+  limpios.
+- Scripts Python: `python3 tools/test_bridge.py` (8 tests), `test_real_api.py`,
+  `test_content_generation.py`, `test_sync_content_mods.py` y `test_item_use.py`
+  pasan. `test_item_use.py` verifica respuesta `ok` con mensaje y las cuatro acciones
+  exactas (`give_item`, `remove_item`, `place_block` con `pos`/`flags`, `cooldown`),
+  mano principal/alterna, errores `UNSUPPORTED_CONTEXT` de `level.getBlockState` y
+  `inventory.getItem` y que el bridge sigue vivo tras los errores.
+- `horizon-launcher native-build` en un launcher home aislado construyó
+  `native-c666da0-4cf798318358` (3 s con herramientas ya en caché; perfil optimizado,
+  Horizon `c666da0`).
+- Verificación headless en un directorio temporal (mundo nuevo `T14WandFinal`,
+  `horizon-client --headless`, sin ventana, con `HORIZON_COMMAND_SCRIPT` y
+  `FERROLOOM_GAME_CLASSPATH` del repo; exit 0; sin tocar instancias ni mundos reales):
+  - Colocado el jugador en `0.5 100 0.5` con bloque de suelo en `0 99 0` y aire en
+    `0 101 0`, `/item replace ... ruby_wand` y `use_item` (paquete real
+    `Serverbound::UseItem`): `latest.log` muestra
+    `item use ok: id=1 ... result=success messages=1 actions=3`,
+    `/execute if block 0 101 0 ferroloom_content:ruby_ore` pasa,
+    `/clear @s ferroloom_content:ruby 0` informa `Found 1 matching item(s)` y el chat
+    muestra `La varita de rubí brilla para Player`.
+  - Segundo `use_item` inmediato tras cambiar el bloque de arriba a aire (cooldown de
+    40 ticks aún activo): no aparece nueva línea `item use ok`, el bloque sigue aire y
+    el rubí sigue en 1. Tras 45 ticks, el siguiente `use_item` sí funciona: bloque
+    `ruby_ore` y `Found 2 matching item(s)` de rubí.
+  - Tras esperar de nuevo el cooldown y poner `stone` en `0 101 0`, el siguiente
+    `use_item` devuelve
+    `item use actions rejected ... block at [0, 101, 0] is not air; refusing to overwrite`;
+    el chat muestra `[FerroLoom] acciones del ítem rechazadas: ...`, el bloque sigue
+    `stone` y el rubí sigue en 2 (no se aplicó a medias el `give_item`).
+  - Variante temporal del mod de contenido (fuera del repo, restaurada después)
+    proponiendo además `removeItem(new ItemStack(Items.STONE, 1))`: con 2 piedras y un
+    clic se obtuvo 1 rubí, 1 piedra (2→1) y `ruby_ore` encima; con el bloque de arriba
+    ocupado el lote se rechazó y ni el rubí ni la piedra cambiaron. La fuente final se
+    restauró y se reconstruyó `ferroloom-content.jar`.
+  - Comprobación de arranque con
+    `HORIZON_LAUNCHER_HOME=<instancia-de-prueba>/launcher-home` y la
+    versión copiada: sin error de `run-leases` (la clave de lease es
+    `sha256(<dev>:<ino>)` del directorio de versión).
+- `<instancia-de-prueba>` actualizado sin abrir el juego con ventana:
+  nueva versión nativa `native-c666da0-4cf798318358` en
+  `launcher-home/versions/` con lease
+  `f78972d430997fb47136aae140fcf483149fd886651d4c765ef109ba727a7090`;
+  `instances.json` y `run-test.sh` apuntan a ella; bridge y runtime nuevos con
+  `tools/install_dev.py --skip-example`; `ferroloom-content.jar` final en
+  `fabric-mods/`; sincronización ejecutada (`2 item(s), 1 block(s), 19 content file(s)`)
+  y `README.txt` actualizado con la versión, el comportamiento de la varita y su prueba.
+
+### 20.4 Límites actuales de las acciones desde Java
+
+- Solo se traducen las escrituras diferidas listadas en 20.1. Las lecturas reales de
+  estado (bloque, inventario, cooldown, entidades, tiempo, etc.) no están modeladas: o
+  se rechazan con `UNSUPPORTED_CONTEXT` antes de ejecutar el `Item.use`, o el `Item.use`
+  no puede completarse. No hay evaluación de condiciones ni ramas basadas en estado real.
+- Los booleanos de `add`/`setBlock` significan “acción encolada para validar”, no
+  confirmación inmediata; el `InteractionResult` de Java se registra pero el resultado
+  del clic nativo ya se canceló con `SuccessServer`. Si el lote se rechaza, el jugador
+  recibe el error por chat y no se aplica ninguna acción ni mensaje de éxito.
+- Las acciones se aplican en `server_tick`, después de que responda el pool Java
+  asíncrono: el cooldown empieza cuando se aplica el lote, no en el instante del clic.
+  Varios clics enviados antes de que llegue esa primera respuesta podrían encolar más de
+  una petición; en la varita el segundo lote se rechaza al encontrar el bloque ya
+  ocupado, pero no hay una reserva de cooldown síncrona en el hook.
+- No se soportan `removeBlock`, `destroyBlock`, block entities, partículas, sonidos,
+  entidades, menús, componentes/NBT en stacks, slots exactos (dar/quitar operan por id
+  y cantidad; `remove_item` recorre slots y `give_stack` usa la semántica de `/give`,
+  incluido el desbordamiento al suelo), estados de bloque con propiedades no
+  serializables ni flags de actualización desconocidos.
+- El contexto Java sigue siendo un sustituto mínimo con `Unsafe.allocateInstance`, así
+  que puede romperse al actualizar Minecraft/Horizon. En el harness del bridge (sin
+  mundo real), los componentes por defecto de ítems vanilla no están enlazados; los
+  fixtures usan ítems de su propio namespace. En el juego real los componentes están
+  enlazados y la verificación headless usó `ferroloom_content:ruby` y `Items.STONE`
+  (variante temporal).
+- El cliente cancela con `Consume` sin predicción; Horizon aplica los cambios en
+  servidor y los sincroniza a cliente en ticks posteriores. `right_click_item` sigue
+  limitado a clics en el aire que caen al uso del ítem y a la lista de ítems con
+  comportamiento fijada al arrancar el bridge.
