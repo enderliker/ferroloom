@@ -138,6 +138,20 @@ comandos de Cargo.
    `Cargo.lock` versionado ya existe; no hace falta `horizon-launcher native-lock` (si
    se añadieran dependencias de registro habría que regenerarlo con `--update-lock`).
 
+   En un clon limpio o carpeta plana, `native-build .` funciona directamente. En el
+   workspace de desarrollo, si están los checkouts de referencia ignorados en la raíz
+   (`horizon/`, `horizon-mod-template/`, `fabric-loader/`, `fabric-api/`), el comando
+   falla con `error: unexpected package path: horizon/.cargo/config.toml`: copia solo
+   `horizon-mod.toml`, `Cargo.toml`, `Cargo.lock`, `src/` y `.horizon/` a una carpeta
+   plana aparte y pasa esa carpeta a `native-build`:
+
+   ```sh
+   mkdir -p /ruta/ferroloom-native
+   cp -a horizon-mod.toml Cargo.toml Cargo.lock src .horizon /ruta/ferroloom-native/
+   horizon-launcher native-build /ruta/ferroloom-native --instance <instancia> \
+     --version nightly-2026-12-20-c666da0 --trust-native-code --verbose
+   ```
+
 2. **Instalar el runtime Java y el mod Fabric de ejemplo** en el directorio de juego de
    la instancia. `horizon-launcher instance list` muestra el *game folder* de cada
    instancia; pásalo como `--instance-dir`:
@@ -243,5 +257,6 @@ runtime/, build/, target/, .horizon/, examples/fabric-mod/build/  # generados/ig
 Los checkouts de referencia del workspace de desarrollo (`horizon/`,
 `horizon-mod-template/`, `fabric-loader/`, `fabric-api/`) están ignorados por git y no
 forman parte del repo. En un clon limpio no existen; si se copian dentro de la raíz,
-`cargo horizon-mod` falla porque empaqueta el árbol plano completo, así que conviene
-mantenerlos fuera o compilar el mod en una carpeta plana aparte.
+`cargo horizon-mod` y `horizon-launcher native-build .` fallan porque empaquetan el
+árbol plano completo, así que conviene mantenerlos fuera o compilar el mod en una
+carpeta plana aparte.
