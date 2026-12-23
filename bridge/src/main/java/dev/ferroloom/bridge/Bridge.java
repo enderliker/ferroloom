@@ -27,10 +27,13 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.zip.ZipFile;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
@@ -60,6 +63,7 @@ final class Bridge {
     static final String BRIDGE_VERSION = "0.1.0";
     static final int PROTOCOL_VERSION = 4;
     static final String GAME_CLASSPATH_ENV = "FERROLOOM_GAME_CLASSPATH";
+    static final String CONTENT_REPORT_ENV = "FERROLOOM_CONTENT_REPORT";
     static final String FABRIC_ADAPTER_CLASS = "dev.ferroloom.realapi.adapter.FabricCommandAdapter";
     private static final String ENTRYPOINT_STAGE = "main";
     private static final int MAX_PROTOCOL_LINE_BYTES = 16 * 1024;
@@ -78,6 +82,7 @@ final class Bridge {
     private final Protocol protocol;
     private final Logger logger;
     private FabricCommandBridge fabricCommandBridge;
+    private FabricContentBridge fabricContentBridge;
     private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
     private final AtomicBoolean ready = new AtomicBoolean(false);
     private final ThreadPoolExecutor commandPool = new ThreadPoolExecutor(
@@ -125,6 +130,9 @@ final class Bridge {
             if (gameClassLoader != null) {
                 Class<?> adapterClass = Class.forName(FABRIC_ADAPTER_CLASS, true, gameClassLoader);
                 fabricCommandBridge = (FabricCommandBridge) adapterClass.getDeclaredConstructor().newInstance();
+                if (fabricCommandBridge instanceof FabricContentBridge contentBridge) {
+                    fabricContentBridge = contentBridge;
+                }
                 fabricCommandBridge.bootstrap();
                 logger.info("Fabric command adapter active ({})", FABRIC_ADAPTER_CLASS);
             }
@@ -204,11 +212,109 @@ final class Bridge {
             }
         }
 
+        if (!failed && fabricContentBridge != null) {
+            try {
+                writeContentReport(userMods);
+            } catch (Throwable t) {
+                failed = true;
+                String message = describe(t);
+                logger.error("Content report collection failed: {}", message, t);
+                protocol.error("CONTENT_REPORT_FAILED", message, null, null, null);
+            }
+        }
+
         if (!failed) {
             Registry.freeze();
             ready.set(true);
             protocol.ready(userMods.size());
         }
+    }
+
+    private void writeContentReport(List<ModContainer> userMods) throws Exception {
+        String reportPath = System.getenv(CONTENT_REPORT_ENV);
+        if (reportPath == null || reportPath.isBlank()) {
+            return;
+        }
+        JsonArray modsArray = new JsonArray();
+        for (ModContainer mod : userMods) {
+            ModMetadata metadata = mod.getMetadata();
+            Set<String> namespaces = modNamespaces(mod);
+            ContentCollection collection = fabricContentBridge.collectContent(namespaces);
+
+            JsonObject content = new JsonObject();
+            JsonArray items = new JsonArray();
+            for (ContentRegistration registration : collection.items) {
+                JsonObject item = new JsonObject();
+                item.addProperty("kind", registration.kind);
+                item.addProperty("id", registration.id);
+                item.addProperty("javaClass", registration.javaClass);
+                item.addProperty("template", registration.template);
+                if (registration.maxStackSize != null) {
+                    item.addProperty("maxStackSize", registration.maxStackSize);
+                }
+                if (registration.rarity != null) {
+                    item.addProperty("rarity", registration.rarity);
+                }
+                items.add(item);
+            }
+            content.add("items", items);
+            JsonObject creativeTabs = new JsonObject();
+            for (Map.Entry<String, List<String>> entry : collection.creativeTabItems.entrySet()) {
+                JsonArray tabItems = new JsonArray();
+                for (String id : entry.getValue()) {
+                    tabItems.add(id);
+                }
+                creativeTabs.add(entry.getKey(), tabItems);
+            }
+            content.add("creativeTabItems", creativeTabs);
+
+            JsonObject modObject = new JsonObject();
+            modObject.addProperty("id", metadata.getId());
+            modObject.addProperty("version", metadata.getVersion().getFriendlyString());
+            modObject.addProperty("name", metadata.getName());
+            JsonArray namespaceArray = new JsonArray();
+            for (String namespace : namespaces) {
+                namespaceArray.add(namespace);
+            }
+            modObject.add("namespaces", namespaceArray);
+            modObject.add("content", content);
+            modsArray.add(modObject);
+        }
+        JsonObject root = new JsonObject();
+        root.add("mods", modsArray);
+
+        Path path = Paths.get(reportPath).toAbsolutePath().normalize();
+        if (path.getParent() != null) {
+            Files.createDirectories(path.getParent());
+        }
+        Files.writeString(path, root.toString(), StandardCharsets.UTF_8);
+        logger.info("content report written: {} ({} mod(s))", path, userMods.size());
+    }
+
+    private static Set<String> modNamespaces(ModContainer mod) {
+        Set<String> namespaces = new LinkedHashSet<>();
+        namespaces.add(mod.getMetadata().getId());
+        for (Path origin : mod.getOrigin().getPaths()) {
+            if (!Files.isRegularFile(origin)) {
+                continue;
+            }
+            try (ZipFile jar = new ZipFile(origin.toFile())) {
+                jar.stream().forEach(entry -> {
+                    String name = entry.getName();
+                    if (!entry.isDirectory()
+                            && (name.startsWith("assets/") || name.startsWith("data/"))) {
+                        String[] parts = name.split("/", 3);
+                        if (parts.length == 3 && !parts[1].isEmpty()
+                                && !"minecraft".equals(parts[1])) {
+                            namespaces.add(parts[1]);
+                        }
+                    }
+                });
+            } catch (IOException ignored) {
+                // Non-jar origins fall back to the mod id.
+            }
+        }
+        return namespaces;
     }
 
     private static ClassLoader createGameClassLoader() {

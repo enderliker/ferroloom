@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "ferroloom_content",
+  "version": "1.0.0",
+  "name": "FerroLoom Content",
+  "description": "Item, model, texture, name and recipe experiment.",
+  "environment": "client",
+  "entrypoints": {
+    "main": ["dev.ferroloom.content.ContentMod"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "*",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": ["minecraft:diamond", "minecraft:red_dye"],
+  "result": {
+    "id": "ferroloom_content:ruby",
+    "count": 1
+  }
+}

@@ -19,6 +19,11 @@ ARTIFACTS = [
         "d0c5a082e07410aaff9de7ab196aa6b4236002870f9ba3ad5c1260fcce5110ad",
     ),
     (
+        "fabric-api-0.170.0+26.3.jar",
+        f"{FABRIC_MAVEN}/net/fabricmc/fabric-api/fabric-api/0.170.0%2B26.3/fabric-api-0.170.0%2B26.3.jar",
+        "b09d2387498d66f1abaf68a88ad7d26e9f59d2a3eb75e6f7c4cd25b4972ce63b",
+    ),
+    (
         "asm-9.10.1.jar",
         f"{FABRIC_MAVEN}/org/ow2/asm/asm/9.10.1/asm-9.10.1.jar",
         "ed825d10ab1399c8c0cb669e688cf0c8c82629b4c8399b58352b68e92ca10fcb",

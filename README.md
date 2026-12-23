@@ -31,8 +31,14 @@ Detalle de arquitectura, decisiones y verificaciones: [`PLAN.md`](PLAN.md) y
   solo lectura el jar local de Minecraft 26.3 y un adaptador mínimo de
   `CommandRegistrationCallback` si se define `FERROLOOM_GAME_CLASSPATH`; usa
   `tools/build_real_api_mod.py` y `tools/test_real_api.py`, y el ejemplo
-  `examples/real-api-mod/`. No es soporte completo: no hay Mixin, ni módulos reales de
-  Fabric API, ni contexto de jugador/mundo/servidor.
+  `examples/real-api-mod/`. La Tarea 10 (sección 16 de `PLAN.md`) añade Fabric API
+  0.170.0+26.3 real al classpath de juego y un experimento de contenido:
+  `tools/build_content_mod.py`, `tools/generate_content_mod.py` y
+  `tools/test_content_generation.py` generan un `.hmod` de contenido desde un mod
+  Fabric (`examples/content-mod/`, ítem `ferroloom_content:ruby` con modelo, textura,
+  nombre, receta y pestaña); los `.hmod` generados van a `build/generated-content/` y
+  no se versionan. No es soporte completo: no hay Mixin, ni comportamiento arbitrario,
+  ni contexto de jugador/mundo/servidor.
 - **Sin servidor dedicado**: el primer hito es lado cliente; el servidor integrado de un
   mundo es lo que dispara los hooks que vuelcan logs a `latest.log`.
 - **Sin sandbox de seguridad**: la JVM es un proceso local normal con acceso a ficheros

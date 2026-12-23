@@ -1,6 +1,6 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). **Tarea 8 completada**: eventos de entrada/salida de jugadores con protocolo v3, `playerSession`, API Java de eventos, saludo de `ferroloom-example` y verificación en juego (sección 14). **Tarea 9 completada (prueba de viabilidad)**: mod de ejemplo con APIs estándar de Fabric (`CommandRegistrationCallback`, Brigadier y `Component`, sin `dev.ferroloom.api`) ejecutando `/saludo` en el chat de Horizon mediante el jar local de Minecraft 26.3 en solo lectura + adaptadores mínimos; protocolo v4 (sección 15). Sigue sin integrarse Log Cleaner en el flujo normal de instalación ni existir soporte general de Minecraft/Fabric API/Mixin.
+> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). **Tarea 8 completada**: eventos de entrada/salida de jugadores con protocolo v3, `playerSession`, API Java de eventos, saludo de `ferroloom-example` y verificación en juego (sección 14). **Tarea 9 completada (prueba de viabilidad)**: mod de ejemplo con APIs estándar de Fabric (`CommandRegistrationCallback`, Brigadier y `Component`, sin `dev.ferroloom.api`) ejecutando `/saludo` en el chat de Horizon mediante el jar local de Minecraft 26.3 en solo lectura + adaptadores mínimos; protocolo v4 (sección 15). **Tarea 10 completada (prueba de viabilidad de contenido)**: Fabric API 0.170.0+26.3 real en el classpath de juego, mod de ejemplo que registra un ítem y genera un `.hmod` de contenido con modelo, textura, nombre, receta y pestaña creativa; verificado en una instancia temporal (sección 16). Sigue sin integrarse Log Cleaner en el flujo normal de instalación ni existir soporte general para comportamiento/Mixin/renderizado.
 
 ## 1. Objetivo
 
@@ -457,6 +457,7 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 8. **Tarea 7 (completada)**: `feat: add Horizon command bridge and Java command API` — protocolo v2, API Java mínima, comando `/floom <nombre> [argumentos]`, pruebas y verificación de `/floom hello Ender` en instancia temporal (sección 13).
 9. **Tarea 8 (completada)**: `feat: add player join/leave events for Java mods` — protocolo v3, `playerSession`, API Java `FerroLoomEvents`, cola pre-ready con conteo de descartes, handler de eventos colgado aislado de comandos, saludo de `ferroloom-example`, pruebas y verificación en juego (sección 14).
 10. **Tarea 9 (completada, prueba de viabilidad)**: `spike: prove Fabric API command path with local Minecraft classes` — comparación de caminos (jar local + adaptadores frente a shims propios), protocolo v4 con `fabric_commands`, comando `/saludo` con `CommandRegistrationCallback`/Brigadier/`Component` sin `dev.ferroloom.api`, pruebas de bridge y verificación en juego temporal (sección 15).
+11. **Tarea 10 (completada, prueba de viabilidad de contenido)**: `spike: generate Horizon content mod from Fabric item registration` — Fabric API 26.3 real, extracción de registros de `onInitialize` y recursos del jar, generación de `.hmod` de contenido, ítem con modelo/textura/nombre/receta/pestaña verificado en Horizon temporal y roadmap de bloques/comportamiento/módulos (sección 16).
 
 ## 8. Riesgos, decisiones y limitaciones actuales
 
@@ -1818,3 +1819,323 @@ Tipos de mods que no podrán funcionar con este enfoque tal como está:
 - Mods que necesiten el `fabric-api` real en tiempo de ejecución: hoy el id
   `fabric-api` es solo un mod incorporado de compatibilidad de dependencias; las clases
   de Fabric API que no sean las adaptadas no existen.
+
+
+## 16. Tarea 10: mods Fabric de contenido → `.hmod` de Horizon (prueba de viabilidad)
+
+Fecha: 2026-12-23. Objetivo: investigar los mods de contenido (`.hmod`) del SDK fijado
+(`c666da0`) y demostrar con un mod propio, escrito con APIs reales de Fabric/Minecraft,
+que se puede generar un `.hmod` de contenido a partir de lo que registra
+`onInitialize` + los recursos de su jar, con un ítem que tenga modelo, textura, nombre,
+receta y aparezca en Horizon. No se cambió el pin de Horizon; los jars de Minecraft
+solo se leen de la instalación local; los `.hmod` y árboles generados no se suben al
+repo (`build/` y `examples/*/build/` están ignorados).
+
+### 16.1 Qué es un mod de contenido `.hmod` en el SDK fijado
+
+Investigado en `horizon/docs/modpacks.md`, `horizon/docs/modding/src/how-to/content-mods.md`,
+`horizon/crates/horizon-mod-package/src/` y `horizon/crates/horizon-client/src/`:
+
+- Un `.hmod` es un **ZIP** con `horizon-mod.toml` en la raíz y, para contenido sin
+  código, `assets/` y `data/`. No lleva `Cargo.toml`, `[native]`, `[wasm]` ni clases
+  ejecutables (el validador rechaza `.class`, `.jar`, `.wasm`, etc.).
+- Manifiesto de contenido: `id` (`[a-z0-9_]{1,64}`, también namespace), `name`,
+  `version`, `description`, `authors`, `api = "0.2"`, `side = "both"`,
+  `capabilities = ["registries"]` y `namespaces` opcional si el mod usa otros
+  namespaces. `side = "both"` es obligatorio para contenido de registros.
+- Declaraciones Horizon propias en `data/<id>/horizon/`:
+  - `item/<path>.json`: `{ "template": "minecraft:<item vanilla>", ... }`; copia los
+    componentes del template y permite `max_stack_size` (1–99), `rarity`,
+    `components` (patch con `!minecraft:x: {}` para quitar), `crafting_remainder`,
+    `block`, `arm_pose`, `shrink_after_ticks`. El template **debe** ser un ítem
+    vanilla (`minecraft:...`).
+  - `block/<path>.json`: `{ "template": "minecraft:<bloque vanilla>", "properties": {...},
+    "item": true/false, "components": {...}, ... }`; el template define clase de
+    comportamiento, estados y formas. `creative_tab/<name>.json` declara una pestaña
+    nueva (`title`, `icon`, `items`); no edita pestañas vanilla por datos (para eso hay
+    hooks de código).
+  - `fluid/`, `entity_type/`, `mob_effect/`, `menu/`, `machine/`, etc. existen como
+    otras declaraciones de contenido; tienen límites propios (p. ej. `machine/` para
+    recetas de procesado de tipos propios, no comportamiento de máquina).
+- Recursos estándar de Minecraft 26.3:
+  - `assets/<ns>/items/<item>.json` (definición de modelo de ítem 1.21.4+/26.3, p. ej.
+    `{"model":{"type":"minecraft:model","model":"<ns>:item/<item>"}}`),
+  - `assets/<ns>/models/item/<item>.json` (p. ej. parent `minecraft:item/generated` y
+    `textures.layer0`),
+  - `assets/<ns>/textures/item/<item>.png`,
+  - `assets/<ns>/lang/en_us.json` (`item.<ns>.<path>`),
+  - `data/<ns>/recipe/<name>.json` (formato data pack 26.3, p. ej.
+    `minecraft:crafting_shapeless` con `result: { id, count }`), `loot_table/`, `tags/`,
+    `blockstates/`, `models/block/`, `textures/block/`, etc.
+- Carga: el juego lee `horizon-mods/<id>.hmod` (o carpeta con `horizon-mod.toml`) al
+  arrancar y solo lo activa si `horizon-mods.txt` tiene `mod.<id>:true`. La primera vez
+  construye tablas/cachés (`game/.horizon-cache/mod-content/<hash>/...`) con un sello que
+  hashea el ejecutable, tablas base y tamaño/mtime de cada mod; al cambiar un `.hmod` se
+  regenera en el siguiente arranque. `cargo horizon-mod check <file.hmod>` valida
+  manifiesto, tamaño, contenido y referencias locales (modelos/texturas/recetas/tags).
+- El juego lee el contenido una vez al inicio: los mods de contenido con bloques/ítems/
+  generación cargan solo al arrancar. Solo los cambios de assets de mods de contenido ya
+  cargados pueden aplicarse en caliente desde pantallas; un `.hmod` nuevo o cambiado con
+  registros requiere reiniciar. Un cliente y servidor deben llevar los mismos mods
+  `side = "both"`.
+
+### 16.2 Propuesta: generar el `.hmod` desde el jar y `onInitialize`
+
+Flujo implementado en el experimento y propuesto como base para FerroLoom:
+
+1. **Ejecutar el mod Fabric real** en la JVM del bridge con el jar local de Minecraft
+   26.3 + librerías y los módulos reales de Fabric API 0.170.0+26.3 (descargados a
+   `runtime/` con SHA-256 fijado por `tools/fetch_jvm_libs.py`; extraídos a
+   `build/real-api-mod/fabric-api-modules/` ignorado). `BridgeGameProvider` sigue
+   aportando el mod incorporado `fabric-api` para satisfacer `depends.fabric-api`.
+2. **Registrar como Fabric real**: el adaptador (`FabricCommandAdapter`) reaprovecha
+   `CommandRegistrationCallback` y `CreativeModeTabEvents` reales. Como no hay Mixin:
+   - tras `Bootstrap.bootStrap()`, reabre los registros `MappedRegistry` con reflexión
+     (`frozen = false`, `unregisteredIntrusiveHolders = new IdentityHashMap<>()`) para
+     que `Registry.register(BuiltInRegistries.ITEM/BLOCK, ...)` funcione en
+     `onInitialize`;
+   - enlaza los componentes de datos solo de los ítems de los namespaces del mod
+     filtrando las entradas de `DataComponentInitializers` y usando un
+     `HolderLookup.Provider` que devuelve tags vacíos para registros dinámicos ausentes
+     (necesario para que `new ItemStack(item)` y la salida de pestañas funcionen).
+3. **Observar lo registrado**, no adivinar el código:
+   - recorrer `BuiltInRegistries.ITEM` (y en el futuro `BLOCK` y otros registros) y
+     quedarse con las entradas cuyo namespace pertenece al mod;
+   - para cada ítem, capturar clase Java, `max_stack_size`, `rarity` y mapear la clase a
+     un template vanilla (en este corte: `Item` → `minecraft:stick`; hay mapeos
+     iniciales para espada/pico/hacha/pala/azada/tijeras/caña/arco y un fallback a
+     `minecraft:stick` que se registrará en el informe);
+   - disparar los callbacks reales de `CreativeModeTabEvents` para las pestañas vanilla
+     estándar/registradas y capturar qué IDs añade cada callback (en 26.3 los campos de
+     `CreativeModeTabs` son privados, así que el mod de ejemplo usa
+     `ResourceKey.create(Registries.CREATIVE_MODE_TAB, minecraft:ingredients)`); el
+     informe guarda la captura, y el generador crea una pestaña propia del mod con todos
+     sus ítems porque un mod de contenido puro no puede editar pestañas vanilla.
+4. **Informe de contenido**: si `FERROLOOM_CONTENT_REPORT=<ruta>` está definido, el
+   bridge escribe un JSON antes de `ready` con, por mod: `id`, `version`, `name`,
+   namespaces detectados en el jar (`assets/`/`data/`), lista de ítems registrados
+   (`kind`, `id`, `javaClass`, `template`, `maxStackSize`, `rarity`) y
+   `creativeTabItems` capturados.
+5. **Generador** (`tools/generate_content_mod.py`):
+   - lee `fabric.mod.json` del jar y el informe del bridge;
+   - copia del jar únicamente `assets/<ns>/**` y `data/<ns>/**` de namespaces propios;
+   - escribe `data/<ns>/horizon/item/<path>.json` con el template y overrides;
+   - escribe una `data/<id>/horizon/creative_tab/items.json` con los ítems registrados;
+   - escribe `horizon-mod.toml` con los metadatos del mod;
+   - empaqueta un ZIP `.hmod` y lo valida con `cargo horizon-mod check`.
+6. **Instalación**: copiar `<id>.hmod` a `<game-dir>/horizon-mods/` y poner
+   `mod.<id>:true` en `horizon-mods.txt`. El generador escribe por defecto en
+   `build/generated-content/<id>.hmod` y el árbol de inspección
+   `build/generated-content/<id>/` (ambos ignorados por git). En una integración
+   definitiva, el bridge/Rust deberían escribir el informe en un directorio de trabajo
+   de la instancia y el generador ofrecer un comando/prelaunch o generar al primer
+   arranque avisando de que hay que reiniciar; nunca subir el `.hmod` generado.
+
+### 16.3 Cuándo se generan y si hace falta reiniciar
+
+- **Generación antes de arrancar** (como en el experimento): no hace falta un reinicio
+  adicional; el siguiente arranque de Horizon ya lee el `.hmod` y `horizon-mods.txt`.
+- **Generación dentro del juego durante `onInitialize`**: el contenido lo lee Horizon
+  al inicio, antes de que el bridge Java termine (y el bridge es asíncrono, ~7 s de
+  bootstrap); un `.hmod` escrito en ese momento **no aparece en la partida actual**.
+  Hace falta **reiniciar el juego** (y, si se edita un `.hmod` ya cargado, volver a
+  arrancar para que el sello de caché lo regenere). En el experimento se generó antes
+  de lanzar el cliente temporal.
+- Añadir un mod de contenido a un mundo existente funciona al arrancar con el mod;
+  quitar un mod que un mundo usaba no está resuelto por Horizon 0.2 (no hay borrado
+  silencioso de contenido); para verificar se usó un mundo nuevo.
+- El arranque paga la generación de tablas/caché de contenido: en la prueba `load items`
+  subió de ~1,87 s a 2,70 s y el catálogo pasó de 1658 a 1659 ítems (el ítem nuevo).
+
+### 16.4 Experimento mínimo implementado y verificado
+
+Implementado en el repo:
+
+- `examples/content-mod/`: mod Fabric real (`id = ferroloom_content`) con
+  `fabric.mod.json`, `ContentMod` que hace `Registry.register(BuiltInRegistries.ITEM,
+  ferroloom_content:ruby, new Item(new Item.Properties().setId(...)))` y
+  `CreativeModeTabEvents.modifyOutputEvent(...).register(output -> output.accept(RUBY))`;
+  recursos `items/ruby.json`, `models/item/ruby.json`, `lang/en_us.json`
+  (`item.ferroloom_content.ruby = "Ruby"`), receta shapeless
+  (`minecraft:diamond` + `minecraft:red_dye` → `ferroloom_content:ruby`) y textura
+  16×16 generada por el script de build (no se versiona el PNG generado).
+- `tools/fetch_jvm_libs.py`: añade Fabric API `0.170.0+26.3` con SHA-256
+  `b09d2387498d66f1abaf68a88ad7d26e9f59d2a3eb75e6f7c4cd25b4972ce63b` (a `runtime/`,
+  ignorado); `tools/build_real_api_mod.py` extrae los módulos internos a `build/`
+  (ignorado) y compila el adaptador contra ellos; se eliminaron los adaptadores
+  falsos de `Event`/`EventFactory`/`CommandRegistrationCallback` de la Tarea 9.
+- `bridge/src/main/java/dev/ferroloom/bridge/ContentRegistration.java`,
+  `ContentCollection.java`, `FabricContentBridge.java` y ampliación de `Bridge.java`
+  para escribir el informe y de `FabricCommandAdapter.java` para registrar/observar
+  contenido real.
+- `tools/build_content_mod.py`, `tools/generate_content_mod.py`,
+  `tools/test_content_generation.py`.
+
+Resultados ejecutados:
+
+- `python3 tools/test_content_generation.py`: pasa; genera un `.hmod` con exactamente
+  8 entradas (`horizon-mod.toml`, `items/ruby.json`, `models/item/ruby.json`,
+  `textures/item/ruby.png`, `lang/en_us.json`, `horizon/item/ruby.json`,
+  `creative_tab/items.json`, `recipe/ruby.json`), sin `.class`/`.jar`.
+- `cargo horizon-mod check build/generated-content/ferroloom_content.hmod`:
+  `ferroloom_content 1.0.0 (mod, API 0.2, both)`, `2030 bytes`, `may add blocks, items,
+  mob effects and entity types to your worlds`, `no code: content only, nothing to
+  run`.
+- Verificación en juego headless en `/tmp/ferroloom/ferroloom-t10/run1` (mundo nuevo
+  `T10Content`, native `native-c666da0-45d9c562bff8`, sin tocar instancias ni mundos
+  reales; `.hmod` generado copiado a `horizon-mods/` y `horizon-mods.txt` con
+  `mod.ferroloom_content:true`):
+  - `latest.log`: `Horizon: content from 3 mod(s)`, `load items: 2.70s`, sin avisos de
+    modelo/textura faltantes; `player/logs/latest.log` sin errores de contenido.
+  - `command-output.jsonl`:
+    - `/give @s ferroloom_content:ruby 1` → `Gave 1 [Ruby] to Player87799`,
+      `results:[[true,1]]`;
+    - `/clear @s ferroloom_content:ruby` → `Removed 1 item(s) from player Player87799`;
+    - `/recipe give @s ferroloom_content:ruby` → `Unlocked 1 recipe(s) for
+      Player87799`.
+  - Caché de contenido: `items.json` contiene `ferroloom_content:ruby` con
+    `minecraft:item_model = ferroloom_content:ruby`, `minecraft:item_name = {
+    translate: item.ferroloom_content.ruby }`, `max_stack_size 64`, `rarity common`;
+    `creative-inventory.json` contiene una pestaña `CATEGORY` con id
+    `ferroloom_content:items`, título `FerroLoom Content`, icono `ferroloom_content:ruby`
+    y ese ítem; `horizon-mod-content-warnings.txt` está vacío; el `.hmod` se aceptó
+    sin warnings.
+  - El cliente headless terminó con código 0. No se observó visualmente el render del
+    ítem (headless), pero el modelo/definición de ítem y la textura fueron aceptados
+    por el cargador y las referencias pasaron `cargo horizon-mod check`.
+- Pruebas existentes: `python3 tools/test_bridge.py` (8 tests),
+  `python3 tools/test_real_api.py`, `cargo test --offline` (38 tests),
+  `cargo fmt -- --check` y `cargo clippy --offline --all-targets -- -D warnings`
+  limpios.
+
+### 16.5 Qué funcionó, qué no y límites observados
+
+Funcionó:
+
+- Cargar Fabric API real 0.170.0+26.3 (sin Mixin) en el classloader de juego y
+  ejecutar `CommandRegistrationCallback` y `CreativeModeTabEvents` reales desde el
+  adaptador.
+- Registrar un ítem real en `BuiltInRegistries.ITEM` en `onInitialize` y observarlo
+  después en el registro; capturar la pestaña creativa y generar su declaración
+  Horizon.
+- Convertir automáticamente registro + recursos del jar en un `.hmod` de contenido
+  válido, con modelo 26.3, textura PNG, lang, receta shapeless, declaración de ítem y
+  pestaña; pasar `cargo horizon-mod check` y funcionar en Horizon (give/clear/recipe
+  unlock y pestaña visible en el catálogo cacheado).
+
+No funcionó / límites observados:
+
+- `Bootstrap.bootStrap()` deja los registros congelados y sin `intrusive holders`;
+  Fabric API lo evita con Mixin (registry-sync). Sin Mixin hubo que reabrir campos
+  privados por reflexión (`frozen`, `unregisteredIntrusiveHolders`), un parche
+  específico de 26.3 que puede romperse al actualizar Minecraft/Horizon.
+- Los componentes de datos de los ítems no están enlazados tras el bootstrap; intentar
+  construir un `ItemStack` de vanilla falla (`Components not bound yet`) y enlazar todos
+  los inicializadores falla por tags/registros dinámicos ausentes (`is_fire`,
+  `trim_material`). Se filtró el enlazado a los ítems del mod con un provider de tags
+  vacío; un mod que inspeccione componentes de ítems vanilla durante `onInitialize`
+  puede fallar.
+- `CreativeModeTabs` de 26.3 tiene los campos de teclas privados; el ejemplo usa una
+  `ResourceKey` explícita. Solo se disparan las pestañas estándar/registradas en el
+  adaptador; un mod que edite una pestaña vanilla no se traduce a datos (se genera una
+  pestaña propia del mod).
+- El generador solo copia `assets/`/`data/` de los namespaces propios; tags en
+  `data/minecraft/tags` o `data/c/tags`, `assets/minecraft/...` (atlases/items vanilla),
+  compatibilidad de formatos antiguos de recetas/loot y recursos de otros namespaces
+  requieren reglas adicionales (el SDK ya define qué se permite).
+- El mapeo clase Java → template Horizon es heurístico para clases vanilla conocidas;
+  componentes/overrides complejos (`FabricItem`/`FabricItemSettings` equivalentes,
+  `BlockItem`, herramientas, armaduras, etc.) necesitan ampliar el mapeo o revisión
+  manual. No se puede inferir comportamiento de métodos sobrescritos.
+- Ids de Fabric con `-` no cumplen `[a-z0-9_]{1,64}` de Horizon; el generador se
+  niega por ahora en vez de inventar un renombrado de namespace.
+- La generación durante el juego no afecta a la partida actual: hay que reiniciar.
+
+### 16.6 Roadmap: bloques, comportamiento y módulos de Fabric API
+
+1. **Fase 1 (ítems; base ya probada)**:
+   - Extraer más propiedades reales del ítem desde la JVM (max stack, rareza,
+     crafting remainder, componentes/atributos, block item) y afinar el mapeo a
+     templates vanilla; soportar `BlockItem`, herramientas/armaduras/armas y
+     `FabricItem`/`Item.Properties` modificados.
+   - Copiar/adaptar más recursos: tags del mod en `data/<id>/tags` y tags vanilla
+     permitidos, loot tables, item model definitions con overrides/selectores,
+     lang en varios idiomas; validar/actualizar recetas de formatos anteriores.
+   - Generar pestaña creativa con orden/icono capturados; opción de editar pestañas
+     vanilla mediante hook nativo/Wasm `edit_creative_mode_tab_contents` si se añade
+     código generado.
+   - Integrar el generador en el flujo normal (comando `ferroloom generate` o
+     prelaunch; informe del bridge + escritura en `horizon-mods`; aviso de reinicio,
+     sello/hash para no regenerar si el jar no cambió; nunca versionar el `.hmod`).
+2. **Fase 2 (bloques)**:
+   - Observar también `BuiltInRegistries.BLOCK` y `Item.BY_BLOCK`/`BlockItem`; mapear
+     clases vanilla (`Block`, `StairBlock`, `SlabBlock`, `FenceBlock`, `FenceGateBlock`,
+     `WallBlock`, `DoorBlock`, `TrapdoorBlock`, `SignBlock`, `CropBlock`, `LeavesBlock`,
+     etc.) a templates `minecraft:*` y extraer propiedades (`hardness`,
+     `explosion_resistance`, `sounds`, `light`, `friction`, `map_color`,
+     `requires_tool`, `push_reaction`, `random_ticks`, `occludes`, etc.).
+   - Copiar/adaptar `blockstates/`, `models/block/`, `textures/block/`,
+     `loot_table/blocks/`, tags `mineable/*`/`needs_*`; generar
+     `data/<ns>/horizon/block/<path>.json` con `item`/`block_item`, componentes y
+     `shapes`/`default_state` cuando se puedan derivar; si falta loot table, generar
+     una mínima con `survives_explosion`.
+   - Bloques con clases propias, block entities, estados custom no derivables o
+     máquinas: el contenido solo cubre plantillas vanilla; su lógica será un port
+     nativo/Wasm o quedará bloqueada.
+3. **Fase 3 (comportamiento)**:
+   - Lo que se puede derivar de una instantánea de registro son datos estáticos:
+     clase/template, propiedades/componentes, assets/data y recetas vanilla.
+   - Métodos sobrescritos de `Item`/`Block` (`use`, `useOn`, `onPlace`, `randomTick`,
+     `inventoryTick`, `hurtEnemy`, block entities, menús, etc.) **no** se pueden
+     extraer del registro: requieren reescribir el comportamiento como mod nativo o
+     Wasm de Horizon (hooks/parts/capabilities) o marcar el mod como no portado.
+   - Eventos simples de Fabric API pueden emularse desde el puente (como
+     `CommandRegistrationCallback`) si tienen un hook equivalente en Horizon y se
+     invocan en el momento adecuado; eventos que dependen de Mixin en Java (ticks,
+     entidades, red, registros, contenido) necesitan un hook nativo/Wasm o un adaptador
+     específico por evento. El roadmap debe priorizar eventos con hook Horizon directo
+     (`player_logged_in/out` ya está, `register_commands`, etc.) y dejar el resto como
+     no soportado hasta portar.
+   - Se puede plantear un `.hmod` mixto: contenido generado (items/blocks/assets/data)
+     + código nativo/Wasm generado o escrito a mano solo para el comportamiento que
+     Horizon expone; el generador debe declarar en el informe qué partes quedan sin
+     portar.
+4. **Fase 4 (módulos de Fabric API)**:
+   - **Ya cargados y útiles sin Mixin**: `fabric-api-base` (Event/EventFactory),
+     `fabric-command-api-v2` (callback disparado por el adaptador),
+     `fabric-creative-tab-api-v1` (callback capturado; pestañas propias por datos).
+   - **Parcialmente aprovechables como datos**: `fabric-item-api-v1`/equivalente
+     `Item.Properties` (componentes, rareza, stack, crafting remainder), tags y
+     convenciones, `fabric-recipe-api-v1` solo para tipos vanilla (los serializers
+     custom no se pueden cargar sin código de juego); `fabric-object-builder-api-v1`
+     y content registries: mapear a propiedades/tags/componentes cuando exista
+     equivalente (fuel/compost, flammable, oxidizable, etc.) y dejar el resto.
+   - **Requieren Mixin/hook o no aplican**: networking, lifecycle/entity events,
+     transfer/fluid APIs con lógica de mundo, menus, screen/client/render/model
+     loading/particle/key mapping, resource conditions/loader avanzado, registry sync
+     y cualquier módulo que dependa de Mixin para disparar sus eventos. Los módulos
+     están en el classpath para resolver clases, pero sus Mixins **no** se aplican;
+     si un mod usa una de esas APIs en tiempo de ejecución fallará o no recibirá
+     eventos hasta implementar hooks equivalentes en Rust/Wasm.
+   - **Registro dinámico/serializers propios**: los registros de Horizon son un
+     conjunto cerrado (bloques, ítems, efectos, tipos de entidad, menús, fluidos, etc.)
+     y los tipos de receta propios se representan como `horizon/machine/` solo para
+     recetas simples de procesado; no se puede ejecutar código Java de un
+     `RecipeSerializer` o registro custom en Horizon.
+5. **Lo que no será posible con este enfoque (sin reescribir el mod)**:
+   - Mods con Mixin/transformadores de bytecode, o que dependan de Mixin para su
+     comportamiento.
+   - Mods de cliente/renderizado/UI/input/sonido/partículas/teclas, o cualquier cosa
+     que necesite el cliente Minecraft real.
+   - Mods de juego con lógica de servidor/mundo/entidades/bloques/menús/red/custom
+     block entities/IA/redstone/ticks; solo sobrevivirá su parte declarativa si se
+     puede mapear a contenido Horizon.
+   - Mods con clases de ítem/bloque propias con comportamiento no cubierto por
+     templates vanilla, o con registros dinámicos/tipos de receta propios que exijan
+     código Java en tiempo de ejecución.
+   - Mods que dependan de librerías nativas no soportadas por Horizon, de remapeo de
+     versiones distintas de 26.3 o de hilos/estado global de Minecraft.
+   - En resumen: se puede **carry** la capa de datos/contenido estática de mods Fabric
+     (ítems/bloques con plantillas vanilla, assets, data, recetas/componentes) y
+     algunos eventos simples mediante adaptadores; la capa de comportamiento Java
+     arbitraria necesita port nativo/Wasm y no se ejecutará tal cual.

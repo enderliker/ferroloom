@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import zipfile
 from pathlib import Path
 
 from common import BRIDGE_JAR, BUILD, RUNTIME, classpath, run, tool
@@ -19,7 +20,30 @@ EXPERIMENT_DIR = Path(__file__).resolve().parent.parent / "examples" / "real-api
 ADAPTER_JAR = BUILD / "real-api-mod" / "fabric-adapter.jar"
 REAL_API_JAR = EXPERIMENT_DIR / "build" / "ferroloom-realapi.jar"
 GAME_CLASSPATH_FILE = BUILD / "real-api-mod" / "game-classpath.txt"
+FABRIC_API_JAR = RUNTIME / "fabric-api-0.170.0+26.3.jar"
+FABRIC_API_MODULES_DIR = BUILD / "real-api-mod" / "fabric-api-modules"
 MC_VERSION = os.environ.get("FERROLOOM_MINECRAFT_VERSION", "26.3")
+
+
+def fabric_api_modules() -> list[Path]:
+    if not FABRIC_API_JAR.is_file():
+        raise SystemExit(
+            f"missing {FABRIC_API_JAR}; run `python3 tools/fetch_jvm_libs.py` first"
+        )
+    FABRIC_API_MODULES_DIR.mkdir(parents=True, exist_ok=True)
+    modules: list[Path] = []
+    with zipfile.ZipFile(FABRIC_API_JAR) as outer:
+        for name in sorted(outer.namelist()):
+            if not (name.startswith("META-INF/jars/") and name.endswith(".jar")):
+                continue
+            data = outer.read(name)
+            destination = FABRIC_API_MODULES_DIR / Path(name).name
+            if not destination.is_file() or destination.stat().st_size != len(data):
+                destination.write_bytes(data)
+            modules.append(destination)
+    if not modules:
+        raise SystemExit(f"no nested module jars in {FABRIC_API_JAR}")
+    return modules
 
 
 def _prism_paths(version: str) -> tuple[Path, Path, Path]:
@@ -87,7 +111,8 @@ def build_real_api_mod() -> tuple[Path, Path, Path]:
         )
 
     mc_cp = minecraft_classpath()
-    cp_text = os.pathsep.join(str(path) for path in mc_cp)
+    fabric_modules = fabric_api_modules()
+    cp_text = os.pathsep.join(str(path) for path in [*mc_cp, *fabric_modules])
 
     adapter_classes = BUILD / "real-api-mod" / "adapter-classes"
     shutil.rmtree(adapter_classes, ignore_errors=True)
