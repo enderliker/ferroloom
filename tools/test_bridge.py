@@ -197,7 +197,7 @@ def test_stdout_protocol_only(tmp: Path, fixture_jars: dict[str, Path]) -> None:
 
     events = process.events
     assert events[0]["type"] == "hello"
-    assert events[0]["protocol"] == 4
+    assert events[0]["protocol"] == 5
     assert events[0]["fabricLoader"] == "0.20.1"
 
     discovered = {event["id"]: event for event in events if event["type"] == "mod_discovered"}

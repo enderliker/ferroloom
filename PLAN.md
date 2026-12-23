@@ -1,6 +1,6 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). **Tarea 8 completada**: eventos de entrada/salida de jugadores con protocolo v3, `playerSession`, API Java de eventos, saludo de `ferroloom-example` y verificación en juego (sección 14). **Tarea 9 completada (prueba de viabilidad)**: mod de ejemplo con APIs estándar de Fabric (`CommandRegistrationCallback`, Brigadier y `Component`, sin `dev.ferroloom.api`) ejecutando `/saludo` en el chat de Horizon mediante el jar local de Minecraft 26.3 en solo lectura + adaptadores mínimos; protocolo v4 (sección 15). **Tarea 10 completada (prueba de viabilidad de contenido)**: Fabric API 0.170.0+26.3 real en el classpath de juego, mod de ejemplo que registra un ítem y genera un `.hmod` de contenido con modelo, textura, nombre, receta y pestaña creativa; verificado en una instancia temporal (sección 16). **Tarea 11 completada**: comando único `tools/sync_content_mods.py` que genera, valida, instala y activa el contenido de `fabric-mods/` en `horizon-mods/`, sincroniza solo cambios y retira solo lo generado por FerroLoom; integrado en `run-test.sh` e instalado el mod del rubí en la instancia de prueba (sección 17). **Tarea 12 completada (bloques sencillos)**: el bridge observa `BuiltInRegistries.BLOCK`, el generador emite declaraciones `horizon/block/`, y `ferroloom_content:ruby_ore` (BlockItem, modelo, textura, nombre, dureza 3.0, pico de piedra o mejor y loot table que suelta el rubí) se verificó colocando, rompiendo y obteniendo el rubí en una instancia temporal (sección 18). Sigue sin integrarse Log Cleaner en el flujo normal de instalación ni existir soporte general para comportamiento/Mixin/renderizado.
+> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). **Tarea 8 completada**: eventos de entrada/salida de jugadores con protocolo v3, `playerSession`, API Java de eventos, saludo de `ferroloom-example` y verificación en juego (sección 14). **Tarea 9 completada (prueba de viabilidad)**: mod de ejemplo con APIs estándar de Fabric (`CommandRegistrationCallback`, Brigadier y `Component`, sin `dev.ferroloom.api`) ejecutando `/saludo` en el chat de Horizon mediante el jar local de Minecraft 26.3 en solo lectura + adaptadores mínimos; protocolo v4 (sección 15). **Tarea 10 completada (prueba de viabilidad de contenido)**: Fabric API 0.170.0+26.3 real en el classpath de juego, mod de ejemplo que registra un ítem y genera un `.hmod` de contenido con modelo, textura, nombre, receta y pestaña creativa; verificado en una instancia temporal (sección 16). **Tarea 11 completada**: comando único `tools/sync_content_mods.py` que genera, valida, instala y activa el contenido de `fabric-mods/` en `horizon-mods/`, sincroniza solo cambios y retira solo lo generado por FerroLoom; integrado en `run-test.sh` e instalado el mod del rubí en la instancia de prueba (sección 17). **Tarea 12 completada (bloques sencillos)**: el bridge observa `BuiltInRegistries.BLOCK`, el generador emite declaraciones `horizon/block/`, y `ferroloom_content:ruby_ore` (BlockItem, modelo, textura, nombre, dureza 3.0, pico de piedra o mejor y loot table que suelta el rubí) se verificó colocando, rompiendo y obteniendo el rubí en una instancia temporal (sección 18). **Tarea 13 completada (primer comportamiento desde Java)**: el hook nativo `right_click_item` encola peticiones al bridge (protocolo v5) y el Java real ejecuta `Item.use` de `ferroloom_content:ruby_wand` con un jugador/mundo falsos mínimos, entregando el mensaje solo al jugador que hizo clic; los accesos no soportados fallan con `UNSUPPORTED_CONTEXT` sin tumbar el bridge, verificado en instancia temporal (sección 19). Sigue sin integrarse Log Cleaner en el flujo normal de instalación ni existir soporte general para comportamiento/Mixin/renderizado.
 
 ## 1. Objetivo
 
@@ -2372,3 +2372,163 @@ nativo Rust y no se versionaron jars, assets ni `.hmod` generados.
 - La loot table, modelos, blockstate, lang y tags deben venir en el jar del mod (no se
   inventan drops ni modelos que el mod no declare); el generador solo copia recursos
   propios y tags compartidos de `minecraft`/`c`.
+
+## 19. Tarea 13: primer comportamiento desde Java (`Item.use` al clic derecho)
+
+Fecha: 2026-12-23. Objetivo: que el mod propio registre `ferroloom_content:ruby_wand`
+y que, al hacer clic derecho, se ejecute su `Item.use` Java real y se muestre un
+mensaje solo a ese jugador. No se cambió el pin de Horizon (`c666da0`); los jars de
+Minecraft/Fabric API solo se leyeron en solo lectura; los `.hmod` y artefactos
+generados no se versionan.
+
+### 19.1 Hooks del SDK fijado y resolución sin mundo/jugador reales
+
+Antes de programar se revisó `.horizon/sdk` (`c666da0`) y la documentación de Horizon:
+
+- **`Hooks::right_click_item(host, event) -> Flow`** (lado `both`, antes de `Item.use`):
+  equivalente a `PlayerInteractEvent.RightClickItem`. `Flow::Cancel` omite la Parte y la
+  acción vanilla, y usa `*event.cancellation_result` (por defecto `Pass`): `Success`
+  consume y balancea en cliente, `SuccessServer` consume y balancea en servidor,
+  `Consume` consume sin balanceo y `Fail` termina el clic. Es global (sirve para IDs
+  que la JVM anuncia después), por eso se usó para este corte.
+- **`Hooks::right_click_block(host, event)`** (lado `both`): equivalente a
+  `RightClickBlock`; permite `use_block`/`use_item` (`TriState`) o cancelar con
+  `cancellation_result`, sustituyendo/cortando la fase de bloque y de `Item.useOn`.
+- **`Hooks::use_item_on_block(host, event)`**: fases `ItemBeforeBlock`, `Block` e
+  `ItemAfterBlock`; `Flow::Cancel` sustituye la fase con `cancellation_result`.
+- **`ItemPart::use_item(host, event) -> Option<InteractionResult>`** (y `use_on`): se
+  adjunta por ítem en `Registrar::register` (admite IDs declarados después); `Some`
+  reemplaza el resultado, `None` deja pasar y `Pass` continúa a la acción vanilla.
+  `use_item` corre después del hook global y antes del `Item.use` del ítem.
+- `use_duration`/`use_animation` y los hooks `living_entity_use_item_*`/`on_use_tick`/
+  `release_using` cubren usos mantenidos, no el `Item.use` instantáneo de este corte.
+
+Cómo se resolvió ejecutar el `Item.use` real **sin mundo ni jugador reales en Java**:
+el ítem sigue registrado en `BuiltInRegistries.ITEM` dentro de la JVM del bridge. Para
+invocar su método `use(Level, Player, InteractionHand)` se crean dos objetos de
+contexto (`ContextLevel extends ServerLevel` y `ContextPlayer extends ServerPlayer`)
+asignados con `sun.misc.Unsafe.allocateInstance` (sin ejecutar constructores) y
+capturando el contexto por `ThreadLocal`. `ContextPlayer` implementa
+`sendSystemMessage` (captura el texto), identidad (`getUUID`, `getGameProfile`,
+`getName`, `getScoreboardName`) y `level()`; `ContextLevel` implementa
+`isClientSide() == false` y `dimension() == OVERWORLD`. Los accesos no modelados
+(`getBlockState`, `getBlockEntity`, `setBlock`, `getServer`, `getInventory`,
+`getAbilities`, `getItemInHand`, `getCreative`, `isSpectator`, etc.) lanzan
+`UnsupportedOperationException` con el nombre del método; cualquier otro fallo/NPE se
+captura y se devuelve como error claro sin tumbar el bridge. El contexto es mínimo a
+propósito: no pretende ser un jugador/mundo real, y cualquier mod que necesite estado
+de juego real recibe `UNSUPPORTED_CONTEXT`.
+
+### 19.2 Implementación
+
+- **Bridge Java**:
+  - `FabricContentBridge` añade `collectItemBehaviors` y `useItem`; el adaptador
+    detecta ítems cuyo `getMethod("use", Level, Player, InteractionHand)` declara una
+    clase distinta de `Item` (los ítems sin override no se anuncian).
+  - `JavaItemContext` (nuevo) implementa el contexto anterior y mapea
+    `InteractionResult` a `success`/`success_server`/`consume`/`fail`/`pass`/
+    `try_with_empty_hand`; `ItemUseOutcome` e `ItemUseUnsupportedException` cruzan el
+    classloader del bridge.
+  - `Bridge` sube a protocolo 5: emite `fabric_item_behaviors` antes de `ready`,
+    acepta `item_use_request` (item, `main`/`off`, UUID/nombre del jugador) y ejecuta
+    el `Item.use` en un pool propio de 1 hilo con cola acotada de 16 (``BUSY`` si se
+    llena), nunca en el hilo de lectura ni en el hilo del servidor de Horizon. Responde
+    `item_use_response` (`ok` con `result` y `messages`, o `error` con
+    `UNSUPPORTED_CONTEXT`/`ITEM_USE_FAILED`/`BAD_REQUEST`/`NOT_READY`/`BUSY`). Los
+    mensajes se normalizan y acotan igual que los comandos/eventos.
+- **Mod nativo Rust**:
+  - `src/ipc.rs`: `ITEM_USE_PROTOCOL_VERSION = 5`, `PROTOCOL_VERSION = 5`, parsing de
+    `fabric_item_behaviors` e `item_use_response`, `validate_item_id` y
+    `encode_item_use_request`.
+  - `src/bridge.rs`: `ItemUseState` con IDs monótonos, sesión de mundo, `pending` con
+    timeout de 5 s y cola de entregas; `handle_fabric_item_behaviors`,
+    `has_item_behavior`/`item_use_acceptance`/`submit_item_use` (solo encola en el
+    writer, sin esperar a Java), `handle_item_use_response`,
+    `drain_item_use_work`; limpia pendientes/entregas al cerrar mundo y al caer el
+    bridge.
+  - `src/lib.rs`: hook `right_click_item`. En cliente, si el ítem tiene
+    comportamiento Java, cancela con `Consume` para no predecir la acción vanilla. En
+    servidor, si el ítem está anunciado, encola `item_use_request` y cancela con
+    `SuccessServer` (balanceo del servidor); en `server_tick` drena las respuestas y
+    entrega cada mensaje con `PlayerRef::tell` al UUID que hizo clic, descartando si ya
+    no está conectado. No hay espera bloqueante en el hook.
+- **Mod de ejemplo** (`examples/content-mod`): `ContentMod.RubyWandItem` sobrescribe
+  `use(Level, Player, InteractionHand)` (en servidor envía
+  `La varita de rubí brilla para <jugador>` con `player.sendSystemMessage` y devuelve
+  `InteractionResult.SUCCESS`; en cliente devuelve `SUCCESS` sin mensaje), y registra
+  `ferroloom_content:ruby_wand` con `items/ruby_wand.json`,
+  `models/item/ruby_wand.json`, textura PNG propia generada por
+  `tools/build_content_mod.py`, lang `Ruby Wand` y pestaña creativa. El `.hmod` sigue
+  siendo de contenido (`horizon/item/ruby_wand.json` con template `minecraft:stick`);
+  el comportamiento se ejecuta desde Java, no se extrae al `.hmod` (limitación de
+  fidelidad, ver 19.4).
+- **Pruebas**: nuevo fixture `tests/fixtures/item-behavior` (varita válida, ítem sin
+  override, acceso a `level.getBlockState` y a `player.getInventory`) y
+  `tools/test_item_use.py`; `tools/test_content_generation.py` actualizado con la
+  varita; tests Rust nuevos para IPC y estado/entrega/timeout/sesión de item use.
+
+### 19.3 Pruebas ejecutadas y verificación en instancia temporal
+
+- `python3 tools/test_item_use.py`: pasa (`Java item-use bridge test passed.`):
+  `fabric_item_behaviors` anuncia solo los 3 ítems con override; `ruby_wand` en mano
+  main/off devuelve `ok`, `result=success` y el mensaje exacto con nombre/UUID; los
+  accesos a `level.getBlockState` y `player.getInventory` devuelven
+  `UNSUPPORTED_CONTEXT` con el método en el mensaje; ítem inexistente devuelve
+  `ITEM_USE_FAILED`; petición inválida `BAD_REQUEST`; tras los errores el bridge sigue
+  respondiendo y cierra con código 0.
+- `python3 tools/test_bridge.py`: 8 tests, `All 8 bridge tests passed.` (protocolo 5).
+- `python3 tools/test_content_generation.py` y `tools/test_sync_content_mods.py`:
+  pasan; el `.hmod` tiene 2 ítems (`ruby`, `ruby_wand`), 1 bloque y 19 ficheros de
+  contenido, incluida la textura y modelo de la varita.
+- `cargo test --offline`: 42 tests pasan; `cargo fmt -- --check` y
+  `cargo clippy --offline --all-targets -- -D warnings` limpios.
+- `horizon-launcher native-build` en un launcher home temporal (copia aislada, sin
+  tocar `ferroloom-test` durante la prueba) instaló `native-c666da0-aa20e9736a38`.
+- Verificación headless en `/tmp/ferroloom/ferroloom-t13/run1` (mundo nuevo
+  `T13Wand`, `horizon-client --headless`, sin ventana, sin tocar instancias ni mundos
+  reales; exit 0):
+  - `/item replace entity @s hotbar.0 with ferroloom_content:ruby_wand 1` →
+    `Replaced 1 slot(s) ... [Ruby Wand]`; `/execute if items ...` → `Test passed.
+    Count: 1`.
+  - `use_item` (paquete real `Serverbound::UseItem`) con la varita →
+    `latest.log`: `fabric item behaviors registered: ferroloom_content:ruby_wand`,
+    `item use ok: id=1 item=ferroloom_content:ruby_wand result=success messages=1` y
+    `[Render thread/INFO]: [CHAT] La varita de rubí brilla para Player56787`.
+  - Clic derecho con el ítem normal `ferroloom_content:ruby` no produjo petición ni
+    mensaje (solo se interceptan ítems anunciados).
+  - La caché de contenido incluye `ferroloom_content:ruby_wand` y la última línea del
+    chat llegó solo al jugador conectado; no quedó JVM del bridge viva.
+- `<instancia-de-prueba>` actualizado sin abrir el juego: nueva versión
+  nativa `native-c666da0-aa20e9736a38` en su `launcher-home/versions`, `instances.json`
+  y `run-test.sh` apuntando a ella; bridge y runtime nuevos con
+  `install_dev.py --skip-example`; `ferroloom-content.jar` nuevo en `fabric-mods/`;
+  sincronización ejecutada (`generated ... 2 item(s), 1 block(s)`); `horizon-mods.txt`
+  con `mod.ferroloom_content:true` y `README.txt` con la varita y la prueba.
+
+### 19.4 Límites actuales del comportamiento desde Java
+
+- El hook nativo debe responder de forma síncrona: se cancela la acción normal con
+  `SuccessServer` en servidor y `Consume` en cliente sin esperar a Java. El
+  `InteractionResult` real que devuelve `Item.use` se registra en el log/respuesta,
+  pero no se aplica retroactivamente al clic; para la varita (`SUCCESS`) coincide; un
+  `Item.use` que devuelva `PASS`/`FAIL` u otro resultado no se reproduce fielmente.
+- Solo se reenvían los mensajes de `player.sendSystemMessage` como chat dirigido al
+  jugador que hizo clic. Efectos laterales del `Item.use` Java sobre mundo,
+  inventario, sonido, partículas, entidades o menús no se ejecutan ni se traducen; si
+  el código intenta tocar esos estados, el contexto lanza `UNSUPPORTED_CONTEXT` (o se
+  convierte en error claro) y el bridge sigue vivo.
+- `right_click_item` solo se dispara cuando el clic cae al uso del ítem: un clic sobre
+  un bloque/entidad que consume la interacción (cofre, puerta, entidad) no ejecuta el
+  `Item.use` Java. `Item.useOn`, `useOnRelease`, usos mantenidos (`use_duration`,
+  `on_use_tick`, `release_using`, `finishUsingItem`), `inventoryTick`, daño,
+  `BlockItem`/bloques con comportamiento e `ItemPart` no están cubiertos por este
+  corte.
+- El contexto de jugador/mundo es un sustituto mínimo asignado sin constructor
+  (`Unsafe.allocateInstance`) y depende de que `ServerPlayer`/`ServerLevel` sigan
+  siendo subclasables y no accedan a campos no modelados en los métodos soportados;
+  puede romperse al actualizar Minecraft/Horizon. Los métodos de jugador/mundo no
+  sobrescritos que accedan a campos nulos se reportan como contexto no soportado, no
+  como estado real.
+- La lista de ítems con comportamiento se fija al arrancar el bridge; añadir o cambiar
+  un mod requiere reiniciar. No hay ejecución en cliente de Minecraft real ni
+  predicción fiel del balanceo/resultado; el cliente solo cancela con `Consume`.

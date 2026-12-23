@@ -1,0 +1,6 @@
+{
+  "parent": "minecraft:item/handheld",
+  "textures": {
+    "layer0": "ferroloom_content:item/ruby_wand"
+  }
+}

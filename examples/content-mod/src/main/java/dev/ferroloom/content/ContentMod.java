@@ -6,10 +6,15 @@ import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
@@ -24,6 +29,26 @@ public final class ContentMod implements ModInitializer {
     public static final ResourceKey<Item> RUBY_KEY = ResourceKey.create(
             Registries.ITEM, Identifier.fromNamespaceAndPath(MOD_ID, "ruby"));
     public static final Item RUBY = new Item(new Item.Properties().setId(RUBY_KEY));
+    public static final ResourceKey<Item> RUBY_WAND_KEY = ResourceKey.create(
+            Registries.ITEM, Identifier.fromNamespaceAndPath(MOD_ID, "ruby_wand"));
+    public static final Item RUBY_WAND = new RubyWandItem(
+            new Item.Properties().setId(RUBY_WAND_KEY));
+
+    public static final class RubyWandItem extends Item {
+        RubyWandItem(Item.Properties properties) {
+            super(properties);
+        }
+
+        @Override
+        public InteractionResult use(Level level, Player player, InteractionHand hand) {
+            if (level.isClientSide()) {
+                return InteractionResult.SUCCESS;
+            }
+            player.sendSystemMessage(Component.literal(
+                    "La varita de rubí brilla para " + player.getScoreboardName()));
+            return InteractionResult.SUCCESS;
+        }
+    }
     public static final ResourceKey<Block> RUBY_ORE_BLOCK_KEY = ResourceKey.create(
             Registries.BLOCK, Identifier.fromNamespaceAndPath(MOD_ID, "ruby_ore"));
     public static final Block RUBY_ORE = new Block(
@@ -41,6 +66,7 @@ public final class ContentMod implements ModInitializer {
     @Override
     public void onInitialize() {
         Registry.register(BuiltInRegistries.ITEM, RUBY_KEY, RUBY);
+        Registry.register(BuiltInRegistries.ITEM, RUBY_WAND_KEY, RUBY_WAND);
         Registry.register(BuiltInRegistries.BLOCK, RUBY_ORE_BLOCK_KEY, RUBY_ORE);
         Registry.register(BuiltInRegistries.ITEM, RUBY_ORE_ITEM_KEY, RUBY_ORE_ITEM);
         ResourceKey<net.minecraft.world.item.CreativeModeTab> ingredientsKey =
@@ -50,11 +76,13 @@ public final class ContentMod implements ModInitializer {
         CreativeModeTabEvents.modifyOutputEvent(ingredientsKey)
                 .register(output -> {
                     output.accept(RUBY);
+                    output.accept(RUBY_WAND);
                     output.accept(RUBY_ORE_ITEM);
                 });
         LOGGER.info(
-                "Content mod initialized: registered {} and {}",
+                "Content mod initialized: registered {}, {} and {}",
                 RUBY_KEY.identifier(),
+                RUBY_WAND_KEY.identifier(),
                 RUBY_ORE_BLOCK_KEY.identifier());
     }
 }

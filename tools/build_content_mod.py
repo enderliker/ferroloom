@@ -76,6 +76,22 @@ def make_block_texture(path: Path, size: int = 16) -> None:
     _write_png(path, size, pixels)
 
 
+def make_wand_texture(path: Path, size: int = 16) -> None:
+    """Write a deterministic own 16x16 ruby wand texture (brown stick, ruby tip)."""
+    pixels = [(0, 0, 0, 0)] * (size * size)
+    for index in range(3, 13):
+        for dx in (0, 1):
+            if 0 <= index + dx < size and 0 <= index < size:
+                pixels[index * size + index + dx] = (122, 74, 38, 255)
+    for cy in range(1, 5):
+        for cx in range(11, 15):
+            if 0 <= cx < size and 0 <= cy < size and (abs(cx - 13) + abs(cy - 2)) <= 2:
+                pixels[cy * size + cx] = (
+                    (255, 100, 125, 255) if cx + cy < 15 else (176, 24, 58, 255)
+                )
+    _write_png(path, size, pixels)
+
+
 def build_content_mod() -> Path:
     mc_cp = minecraft_classpath()
     modules = fabric_api_modules()
@@ -103,6 +119,7 @@ def build_content_mod() -> Path:
     resources = CONTENT_DIR / "src" / "main" / "resources"
     shutil.copytree(resources, classes, dirs_exist_ok=True)
     make_texture(classes / "assets" / "ferroloom_content" / "textures" / "item" / "ruby.png")
+    make_wand_texture(classes / "assets" / "ferroloom_content" / "textures" / "item" / "ruby_wand.png")
     make_block_texture(classes / "assets" / "ferroloom_content" / "textures" / "block" / "ruby_ore.png")
     CONTENT_JAR.parent.mkdir(parents=True, exist_ok=True)
     CONTENT_JAR.unlink(missing_ok=True)

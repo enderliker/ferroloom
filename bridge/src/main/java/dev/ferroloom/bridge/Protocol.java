@@ -111,6 +111,44 @@ final class Protocol {
                 + ",\"message\":" + Json.quote(message) + "}");
     }
 
+    void fabricItemBehaviors(List<String> items) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"type\":\"fabric_item_behaviors\",\"items\":[");
+        boolean first = true;
+        for (String item : items) {
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            sb.append(Json.quote(item));
+        }
+        sb.append("]}");
+        emit(sb.toString());
+    }
+
+    void itemUseResponseOk(long id, String result, List<String> messages) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"type\":\"item_use_response\",\"id\":").append(id);
+        sb.append(",\"status\":\"ok\",\"result\":").append(Json.quote(result));
+        sb.append(",\"messages\":[");
+        boolean first = true;
+        for (String message : messages) {
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            sb.append(Json.quote(message));
+        }
+        sb.append("]}");
+        emit(sb.toString());
+    }
+
+    void itemUseResponseError(long id, String code, String message) {
+        emit("{\"type\":\"item_use_response\",\"id\":" + id
+                + ",\"status\":\"error\",\"code\":" + Json.quote(code)
+                + ",\"message\":" + Json.quote(message) + "}");
+    }
+
     void error(String code, String message, String modId, String stage, String className) {
         StringBuilder sb = new StringBuilder();
         sb.append("{\"type\":\"error\",\"code\":").append(Json.quote(code));

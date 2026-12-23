@@ -33,15 +33,16 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use mod_api::{
-    self, Command, CommandArgumentValue, CommandSource, ConsoleLevel, Flow, Hooks,
-    PlayerLoggedInEvent, PlayerLoggedOutEvent, RegisterCommandsEvent, RegistrationContext,
-    RunModCommandEvent, ServerHost, ServerStartedEvent, ServerStartingEvent, ServerStoppedEvent,
-    ServerStoppingEvent, ServerTickEvent, Text,
+    self, Command, CommandArgumentValue, CommandSource, ConsoleLevel, Flow, Hand, Hooks, HostSide,
+    InteractionResult, PlayerLoggedInEvent, PlayerLoggedOutEvent, RegisterCommandsEvent,
+    RegistrationContext, RightClickItemEvent, RunModCommandEvent, ServerHost, ServerStartedEvent,
+    ServerStartingEvent, ServerStoppedEvent, ServerStoppingEvent, ServerTickEvent, Text,
 };
 
 use crate::bridge::{
-    BridgeRuntime, DEFAULT_SHUTDOWN_TIMEOUT, EventSubmitError, MAX_COMMAND_DELIVERIES_PER_TICK,
-    MAX_EVENT_DELIVERIES_PER_TICK,
+    BridgeRuntime, DEFAULT_SHUTDOWN_TIMEOUT, EventSubmitError, ItemUseSubmitError,
+    MAX_COMMAND_DELIVERIES_PER_TICK, MAX_EVENT_DELIVERIES_PER_TICK,
+    MAX_ITEM_USE_DELIVERIES_PER_TICK,
 };
 use crate::ipc::{LogLevel, PlayerEventKind};
 
@@ -124,6 +125,97 @@ impl FerroLoom {
                             LogLevel::Warn,
                             format!("player leave message failed: {refusal:?}"),
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    fn drain_item_use_deliveries(&self, host: &mut dyn ServerHost) {
+        let Some(runtime) = self.runtime.get() else {
+            return;
+        };
+        for delivery in
+            runtime.drain_item_use_work(Instant::now(), MAX_ITEM_USE_DELIVERIES_PER_TICK)
+        {
+            let Some(player) = host.player(delivery.player_uuid) else {
+                runtime.push_log(
+                    LogLevel::Info,
+                    format!(
+                        "item use message discarded: player {} is no longer online",
+                        delivery.player_uuid
+                    ),
+                );
+                continue;
+            };
+            match player.tell(host, Text::literal(delivery.text)) {
+                Ok(true) => {}
+                Ok(false) => runtime.push_log(
+                    LogLevel::Info,
+                    format!(
+                        "item use message not delivered: player {} is no longer online",
+                        delivery.player_uuid
+                    ),
+                ),
+                Err(refusal) => runtime.push_log(
+                    LogLevel::Warn,
+                    format!("item use message failed: {refusal:?}"),
+                ),
+            }
+        }
+    }
+
+    fn handle_right_click_item(
+        &self,
+        host: HostSide<'_>,
+        event: &mut RightClickItemEvent<'_>,
+    ) -> Flow {
+        let Some(runtime) = self.runtime.get() else {
+            return Flow::Continue;
+        };
+        match host {
+            HostSide::Client(client_host) => {
+                let item = event.click.stack.item().id(client_host);
+                if runtime.has_item_behavior(&item) {
+                    // Stop client prediction; the server run performs the Java behavior.
+                    *event.cancellation_result = InteractionResult::Consume;
+                    Flow::Cancel
+                } else {
+                    Flow::Continue
+                }
+            }
+            HostSide::Server(server_host) => {
+                let item = event.click.stack.item().id(server_host);
+                if !runtime.has_item_behavior(&item) {
+                    return Flow::Continue;
+                }
+                let uuid = event.click.player;
+                let name = server_host
+                    .player(uuid)
+                    .and_then(|player| player.name(server_host))
+                    .unwrap_or_else(|| "Player".to_owned());
+                let hand = match event.click.hand {
+                    Hand::Main => "main",
+                    Hand::Off => "off",
+                };
+                match runtime.submit_item_use(&item, hand, uuid, &name) {
+                    Ok(_) => {
+                        // The native hook must answer synchronously; Java's Item.use runs
+                        // asynchronously and its messages are delivered on a later tick.
+                        *event.cancellation_result = InteractionResult::SuccessServer;
+                        Flow::Cancel
+                    }
+                    Err(error) => {
+                        if matches!(
+                            error,
+                            ItemUseSubmitError::Unavailable | ItemUseSubmitError::Busy
+                        ) {
+                            runtime.push_log(
+                                LogLevel::Warn,
+                                format!("item use for {item} not dispatched: {error:?}"),
+                            );
+                        }
+                        Flow::Continue
                     }
                 }
             }
@@ -290,6 +382,10 @@ impl Hooks for FerroLoom {
         self.submit_player_event(PlayerEventKind::Leave, event.player, event.name);
     }
 
+    fn right_click_item(&self, host: HostSide<'_>, event: &mut RightClickItemEvent<'_>) -> Flow {
+        self.handle_right_click_item(host, event)
+    }
+
     fn server_starting(&self, host: &mut dyn ServerHost, _event: &mut ServerStartingEvent) {
         if let Some(runtime) = self.runtime.get() {
             runtime.begin_server_session();
@@ -314,6 +410,7 @@ impl Hooks for FerroLoom {
         self.flush_logs(host);
         self.drain_command_deliveries(host);
         self.drain_event_deliveries(host);
+        self.drain_item_use_deliveries(host);
         self.flush_logs(host);
     }
 

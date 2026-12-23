@@ -9,6 +9,7 @@ import dev.ferroloom.bridge.ContentCollection;
 import dev.ferroloom.bridge.ContentRegistration;
 import dev.ferroloom.bridge.FabricCommandBridge;
 import dev.ferroloom.bridge.FabricContentBridge;
+import dev.ferroloom.bridge.ItemUseOutcome;
 
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
@@ -35,11 +36,14 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.flag.FeatureFlagSet;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.SoundType;
@@ -59,6 +63,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Adapts real Minecraft/Brigadier/Fabric API classes (loaded from the user's local
@@ -471,6 +476,49 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
         }
         captureCreativeTabs(namespaces, result);
         return result;
+    }
+
+    @Override
+    public List<String> collectItemBehaviors(Collection<String> namespaces) {
+        List<String> result = new ArrayList<>();
+        for (Map.Entry<ResourceKey<Item>, Item> entry : BuiltInRegistries.ITEM.entrySet()) {
+            Identifier id = entry.getKey().identifier();
+            if (!namespaces.contains(id.getNamespace())) {
+                continue;
+            }
+            if (overridesItemUse(entry.getValue())) {
+                result.add(id.toString());
+            }
+        }
+        return result;
+    }
+
+    private static boolean overridesItemUse(Item item) {
+        try {
+            return item.getClass()
+                    .getMethod("use", Level.class, Player.class, InteractionHand.class)
+                    .getDeclaringClass() != Item.class;
+        } catch (NoSuchMethodException e) {
+            return false;
+        }
+    }
+
+    @Override
+    public ItemUseOutcome useItem(
+            String itemId, String hand, UUID playerUuid, String playerName) throws Exception {
+        Item item = null;
+        for (Map.Entry<ResourceKey<Item>, Item> entry : BuiltInRegistries.ITEM.entrySet()) {
+            if (entry.getKey().identifier().toString().equals(itemId)) {
+                item = entry.getValue();
+                break;
+            }
+        }
+        if (item == null) {
+            throw new IllegalArgumentException("item is not registered in the Java bridge: " + itemId);
+        }
+        InteractionHand interactionHand =
+                "off".equals(hand) ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+        return JavaItemContext.invoke(item, interactionHand, playerUuid, playerName);
     }
 
     private static String templateForItem(Item item) {

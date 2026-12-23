@@ -10,9 +10,10 @@ Este repositorio contiene el **primer hito**:
 
 - Mod nativo Horizon `ferroloom` (`horizon-mod.toml`, `src/`), con `id = "ferroloom"` y
   `side = "both"`.
-- Bridge Java (`bridge/`) con protocolo NDJSON v4 por stdout, logs por stderr y cierre
+- Bridge Java (`bridge/`) con protocolo NDJSON v5 por stdout, logs por stderr y cierre
   por `shutdown`/EOF; API Java mínima `dev.ferroloom.api` para comandos y eventos de
-  entrada/salida de jugadores.
+  entrada/salida de jugadores. También ejecuta el `Item.use` real de ítems Fabric con
+  un clic derecho interceptado por el mod nativo (Tarea 13, sección 19 de `PLAN.md`).
 - Mod Fabric de ejemplo (`examples/fabric-mod/`) que registra el comando `/floom hello
   <nombre>` (`/floom hello Ender` → `Hello, Ender!`) y saluda en el chat al entrar al
   mundo (`Welcome, <jugador>!`).
@@ -43,11 +44,15 @@ Detalle de arquitectura, decisiones y verificaciones: [`PLAN.md`](PLAN.md) y
   Fabric (`examples/content-mod/`, ítem `ferroloom_content:ruby` con modelo, textura,
   nombre, receta y pestaña); la Tarea 12 (sección 18) añade bloques simples:
   `ferroloom_content:ruby_ore` con BlockItem, blockstate, modelo, textura, nombre,
-  dureza 3.0, pico de piedra o mejor y loot table que suelta el rubí. Los `.hmod`
-  generados van a `build/generated-content/` y no se versionan. No es soporte
-  completo: no hay Mixin, ni comportamiento arbitrario, ni contexto de
-  jugador/mundo/servidor, y las clases de bloque/estados no representables se avisan
-  y se omiten.
+  dureza 3.0, pico de piedra o mejor y loot table que suelta el rubí. La Tarea 13
+  (sección 19) añade `ferroloom_content:ruby_wand`: al hacer clic derecho, el hook
+  nativo `right_click_item` encola una petición al bridge y el Java real ejecuta
+  `Item.use` sobre un contexto mínimo de jugador/mundo; el mensaje capturado se entrega
+  solo al jugador que hizo clic. Si el mod toca jugador/mundo no soportados, falla con
+  un error claro sin tumbar el bridge. Los `.hmod` generados van a
+  `build/generated-content/` y no se versionan. No es soporte completo: no hay Mixin,
+  ni comportamiento arbitrario, ni contexto real de jugador/mundo/servidor, y las
+  clases de bloque/estados no representables se avisan y se omiten.
 - **Sin servidor dedicado**: el primer hito es lado cliente; el servidor integrado de un
   mundo es lo que dispara los hooks que vuelcan logs a `latest.log`.
 - **Sin sandbox de seguridad**: la JVM es un proceso local normal con acceso a ficheros
@@ -118,6 +123,7 @@ python3 tools/build_example_mod.py
 
 # 4. Pruebas automáticas.
 python3 tools/test_bridge.py
+python3 tools/test_item_use.py
 cargo test
 cargo fmt -- --check
 cargo clippy --all-targets -- -D warnings
@@ -130,9 +136,12 @@ cargo horizon-mod check target/horizon-mod/ferroloom.hmod
 Resultados esperados:
 
 - `tools/test_bridge.py`: `All 8 bridge tests passed.`
+- `tools/test_item_use.py`: `Java item-use bridge test passed.` (requiere el jar local
+  de Minecraft 26.3; ejecuta `Item.use` real, los ítems sin override no se anuncian y
+  un acceso no soportado devuelve `UNSUPPORTED_CONTEXT` sin tumbar el bridge).
 - `python3 tools/test_sync_content_mods.py`: prueba de la sincronización de contenido
   (requiere el jar local de Minecraft 26.3 y `cargo horizon-mod`).
-- `cargo test`: 38 tests pasan. Los tests de integración
+- `cargo test`: 42 tests pasan. Los tests de integración
   `full_flow_with_example_mod_logs_and_shuts_down_cleanly`,
   `full_flow_command_round_trip_with_example_mod` y
   `full_flow_player_join_event_before_ready_with_example_mod` lanzan la JVM real y
@@ -212,6 +221,15 @@ comandos de Cargo.
 
    Para crear un mundo nuevo directamente: `horizon-launcher play --instance
    <instancia> --world <nombre-nuevo>`.
+
+   En el mundo, `/give @s ferroloom_content:ruby_wand 1` y clic derecho ejecutan el
+   `Item.use` Java de la varita y muestran solo a ese jugador
+   `La varita de rubí brilla para <jugador>`. El hook `right_click_item` cancela la
+   acción nativa, encola la petición sin bloquear el hilo del servidor y entrega los
+   mensajes en `server_tick` con `PlayerRef::tell`. El contexto Java mínimo soporta
+   mensajes/identidad del jugador y `level.isClientSide()`/`dimension()`; cualquier
+   otro acceso a jugador o mundo falla con un mensaje claro (`UNSUPPORTED_CONTEXT`)
+   sin tumbar el bridge.
 
    En el mundo, `/floom hello Ender` llega al mod Java de ejemplo y su respuesta
    `Hello, Ender!` aparece en el chat. El registro de comandos es genérico

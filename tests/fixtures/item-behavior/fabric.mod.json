@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "ferroloom_itemtest",
+  "version": "1.0.0",
+  "name": "FerroLoom Item Behavior Fixture",
+  "environment": "client",
+  "entrypoints": {
+    "main": ["dev.ferroloom.fixture.itembehavior.ItemBehaviorMod"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "*",
+    "java": ">=21"
+  }
+}

@@ -14,8 +14,10 @@ pub const COMMAND_PROTOCOL_VERSION: u64 = 2;
 pub const EVENT_PROTOCOL_VERSION: u64 = 3;
 /// Protocol version that adds Fabric command registration announcements.
 pub const FABRIC_COMMAND_PROTOCOL_VERSION: u64 = 4;
-/// Current bridge protocol version (commands + player events + Fabric commands).
-pub const PROTOCOL_VERSION: u64 = 4;
+/// Protocol version that adds Java item behaviors and item-use requests.
+pub const ITEM_USE_PROTOCOL_VERSION: u64 = 5;
+/// Current bridge protocol version (commands + events + Fabric commands + item use).
+pub const PROTOCOL_VERSION: u64 = 5;
 pub const MAX_COMMAND_BYTES: usize = 128;
 pub const MAX_ARGS_BYTES: usize = 1024;
 pub const MAX_ARGS_COUNT: usize = 32;
@@ -24,6 +26,7 @@ pub const MAX_REPLY_BYTES: usize = 4096;
 pub const MAX_ERROR_BYTES: usize = 512;
 pub const MAX_PLAYER_NAME_BYTES: usize = 64;
 pub const MAX_FABRIC_COMMAND_NAME_BYTES: usize = 64;
+pub const MAX_ITEM_ID_BYTES: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandResponse {
@@ -83,6 +86,28 @@ pub enum EventResponse {
 }
 
 impl EventResponse {
+    pub fn id(&self) -> u64 {
+        match self {
+            Self::Ok { id, .. } | Self::Error { id, .. } => *id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemUseResponse {
+    Ok {
+        id: u64,
+        result: String,
+        messages: Vec<String>,
+    },
+    Error {
+        id: u64,
+        code: String,
+        message: String,
+    },
+}
+
+impl ItemUseResponse {
     pub fn id(&self) -> u64 {
         match self {
             Self::Ok { id, .. } | Self::Error { id, .. } => *id,
@@ -199,6 +224,43 @@ pub fn encode_event_request(
     push_json_string(&mut out, name);
     out.push_str("}}");
     out
+}
+
+/// Encodes one `item_use_request` NDJSON line (without the trailing newline).
+pub fn encode_item_use_request(id: u64, item: &str, hand: &str, uuid: &str, name: &str) -> String {
+    let mut out = String::new();
+    out.push_str("{\"type\":\"item_use_request\",\"id\":");
+    out.push_str(&id.to_string());
+    out.push_str(",\"item\":");
+    push_json_string(&mut out, item);
+    out.push_str(",\"hand\":");
+    push_json_string(&mut out, hand);
+    out.push_str(",\"player\":{\"uuid\":");
+    push_json_string(&mut out, uuid);
+    out.push_str(",\"name\":");
+    push_json_string(&mut out, name);
+    out.push_str("}}");
+    out
+}
+
+/// Returns whether a namespaced Minecraft item id is safe to forward to Java.
+pub fn validate_item_id(item: &str) -> bool {
+    if item.is_empty() || item.len() > MAX_ITEM_ID_BYTES {
+        return false;
+    }
+    let Some((namespace, path)) = item.split_once(':') else {
+        return false;
+    };
+    if namespace.is_empty() || path.is_empty() || path.contains(':') {
+        return false;
+    }
+    namespace.bytes().all(|byte| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-' | b'.')
+    }) && path.bytes().all(|byte| {
+        byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || matches!(byte, b'_' | b'-' | b'.' | b'/')
+    })
 }
 
 /// Encodes one `command_request` NDJSON line (without the trailing newline).
@@ -323,6 +385,10 @@ pub enum Event {
     FabricCommands {
         commands: Vec<String>,
     },
+    FabricItemBehaviors {
+        items: Vec<String>,
+    },
+    ItemUseResponse(ItemUseResponse),
     Unknown {
         kind: String,
     },
@@ -433,6 +499,32 @@ pub fn parse_event(line: &str) -> Result<Event, ParseError> {
         "fabric_commands" => Event::FabricCommands {
             commands: string_array_field(&object, "commands")?,
         },
+        "fabric_item_behaviors" => Event::FabricItemBehaviors {
+            items: string_array_field(&object, "items")?,
+        },
+        "item_use_response" => {
+            let id = number_field(&object, "id")?;
+            if id == 0 {
+                return Err(ParseError::new("field \"id\" must be positive"));
+            }
+            match string_field(&object, "status")?.as_str() {
+                "ok" => Event::ItemUseResponse(ItemUseResponse::Ok {
+                    id,
+                    result: string_field(&object, "result")?,
+                    messages: string_array_field(&object, "messages")?,
+                }),
+                "error" => Event::ItemUseResponse(ItemUseResponse::Error {
+                    id,
+                    code: string_field(&object, "code")?,
+                    message: string_field(&object, "message")?,
+                }),
+                other => {
+                    return Err(ParseError::new(format!(
+                        "unknown item_use_response status {other:?}"
+                    )));
+                }
+            }
+        }
         other => Event::Unknown {
             kind: other.to_owned(),
         },
@@ -857,6 +949,37 @@ mod tests {
             }
         );
         assert_eq!(
+            parse_event(
+                r#"{"type":"fabric_item_behaviors","items":["ferroloom_content:ruby_wand"]}"#
+            )
+            .unwrap(),
+            Event::FabricItemBehaviors {
+                items: vec!["ferroloom_content:ruby_wand".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_event(
+                r#"{"type":"item_use_response","id":9,"status":"ok","result":"success","messages":["La varita brilla"]}"#
+            )
+            .unwrap(),
+            Event::ItemUseResponse(ItemUseResponse::Ok {
+                id: 9,
+                result: "success".to_owned(),
+                messages: vec!["La varita brilla".to_owned()],
+            })
+        );
+        assert_eq!(
+            parse_event(
+                r#"{"type":"item_use_response","id":10,"status":"error","code":"UNSUPPORTED_CONTEXT","message":"level.getBlockState is not supported"}"#
+            )
+            .unwrap(),
+            Event::ItemUseResponse(ItemUseResponse::Error {
+                id: 10,
+                code: "UNSUPPORTED_CONTEXT".to_owned(),
+                message: "level.getBlockState is not supported".to_owned(),
+            })
+        );
+        assert_eq!(
             parse_event(r#"{"type":"future_event","x":true}"#).unwrap(),
             Event::Unknown {
                 kind: "future_event".to_owned()
@@ -984,6 +1107,38 @@ mod tests {
                 "Ender"
             ),
             r#"{"type":"event_request","id":7,"event":"player_join","playerSession":3,"player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender"}}"#
+        );
+    }
+
+    #[test]
+    fn validates_and_encodes_item_use_requests() {
+        assert_eq!(
+            encode_item_use_request(
+                5,
+                "ferroloom_content:ruby_wand",
+                "main",
+                "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+                "Ender",
+            ),
+            r#"{"type":"item_use_request","id":5,"item":"ferroloom_content:ruby_wand","hand":"main","player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender"}}"#
+        );
+        assert!(validate_item_id("ferroloom_content:ruby_wand"));
+        assert!(validate_item_id("a:b/c.d-e"));
+        assert!(!validate_item_id(""));
+        assert!(!validate_item_id("ruby_wand"));
+        assert!(!validate_item_id("Ferro:Wand"));
+        assert!(!validate_item_id("a:b:c"));
+        assert!(!validate_item_id(":wand"));
+        assert!(!validate_item_id("mod:"));
+        assert!(!validate_item_id(&format!(
+            "a:{}",
+            "x".repeat(MAX_ITEM_ID_BYTES)
+        )));
+        assert!(parse_event(r#"{"type":"fabric_item_behaviors","items":"wand"}"#).is_err());
+        assert!(parse_event(r#"{"type":"item_use_response","id":0,"status":"ok","result":"success","messages":[]}"#).is_err());
+        assert!(
+            parse_event(r#"{"type":"item_use_response","id":1,"status":"ok","messages":[]}"#)
+                .is_err()
         );
     }
 

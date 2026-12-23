@@ -21,14 +21,18 @@ EXPECTED_ENTRIES = {
     "horizon-mod.toml",
     "assets/ferroloom_content/blockstates/ruby_ore.json",
     "assets/ferroloom_content/items/ruby.json",
+    "assets/ferroloom_content/items/ruby_wand.json",
     "assets/ferroloom_content/items/ruby_ore.json",
     "assets/ferroloom_content/models/block/ruby_ore.json",
     "assets/ferroloom_content/models/item/ruby.json",
+    "assets/ferroloom_content/models/item/ruby_wand.json",
     "assets/ferroloom_content/textures/block/ruby_ore.png",
     "assets/ferroloom_content/textures/item/ruby.png",
+    "assets/ferroloom_content/textures/item/ruby_wand.png",
     "assets/ferroloom_content/lang/en_us.json",
     "data/ferroloom_content/horizon/block/ruby_ore.json",
     "data/ferroloom_content/horizon/item/ruby.json",
+    "data/ferroloom_content/horizon/item/ruby_wand.json",
     "data/ferroloom_content/horizon/creative_tab/items.json",
     "data/ferroloom_content/loot_table/blocks/ruby_ore.json",
     "data/ferroloom_content/recipe/ruby.json",
@@ -52,6 +56,10 @@ def main() -> None:
                 archive.read("data/ferroloom_content/horizon/item/ruby.json")
             )
             assert item == {"template": "minecraft:stick"}, item
+            wand = json.loads(
+                archive.read("data/ferroloom_content/horizon/item/ruby_wand.json")
+            )
+            assert wand == {"template": "minecraft:stick"}, wand
             block = json.loads(
                 archive.read("data/ferroloom_content/horizon/block/ruby_ore.json")
             )
@@ -66,10 +74,12 @@ def main() -> None:
             tab = json.loads(
                 archive.read("data/ferroloom_content/horizon/creative_tab/items.json")
             )
-            assert tab["items"] == [
+            assert sorted(tab["items"]) == sorted([
                 "ferroloom_content:ruby",
+                "ferroloom_content:ruby_wand",
                 "ferroloom_content:ruby_ore",
-            ], tab
+            ]), tab
+            assert tab["icon"] in tab["items"], tab
             recipe = json.loads(archive.read("data/ferroloom_content/recipe/ruby.json"))
             assert recipe["result"]["id"] == "ferroloom_content:ruby", recipe
             loot = json.loads(
@@ -80,9 +90,11 @@ def main() -> None:
                 archive.read("assets/ferroloom_content/lang/en_us.json")
             )
             assert lang["item.ferroloom_content.ruby"] == "Ruby", lang
+            assert lang["item.ferroloom_content.ruby_wand"] == "Ruby Wand", lang
             assert lang["block.ferroloom_content.ruby_ore"] == "Ruby Ore", lang
             for texture in (
                 "assets/ferroloom_content/textures/item/ruby.png",
+                "assets/ferroloom_content/textures/item/ruby_wand.png",
                 "assets/ferroloom_content/textures/block/ruby_ore.png",
             ):
                 png = archive.read(texture)

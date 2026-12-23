@@ -61,7 +61,7 @@ import org.slf4j.LoggerFactory;
  */
 final class Bridge {
     static final String BRIDGE_VERSION = "0.1.0";
-    static final int PROTOCOL_VERSION = 4;
+    static final int PROTOCOL_VERSION = 5;
     static final String GAME_CLASSPATH_ENV = "FERROLOOM_GAME_CLASSPATH";
     static final String CONTENT_REPORT_ENV = "FERROLOOM_CONTENT_REPORT";
     static final String FABRIC_ADAPTER_CLASS = "dev.ferroloom.realapi.adapter.FabricCommandAdapter";
@@ -75,8 +75,12 @@ final class Bridge {
     private static final int COMMAND_QUEUE_CAPACITY = 16;
     private static final int EVENT_POOL_THREADS = 1;
     private static final int EVENT_QUEUE_CAPACITY = 32;
+    private static final int ITEM_USE_POOL_THREADS = 1;
+    private static final int ITEM_USE_QUEUE_CAPACITY = 16;
     private static final int MAX_PLAYER_NAME_BYTES = 64;
     private static final int MAX_EVENT_MESSAGES = 16;
+    private static final int MAX_ITEM_ID_BYTES = 128;
+    private static final int MAX_ITEM_USE_MESSAGES = 16;
 
     private final BridgeOptions options;
     private final Protocol protocol;
@@ -105,6 +109,18 @@ final class Bridge {
             new ArrayBlockingQueue<>(EVENT_QUEUE_CAPACITY),
             runnable -> {
                 Thread thread = new Thread(runnable, "ferroloom-event");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.AbortPolicy());
+    private final ThreadPoolExecutor itemUsePool = new ThreadPoolExecutor(
+            ITEM_USE_POOL_THREADS,
+            ITEM_USE_POOL_THREADS,
+            0L,
+            TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(ITEM_USE_QUEUE_CAPACITY),
+            runnable -> {
+                Thread thread = new Thread(runnable, "ferroloom-item-use");
                 thread.setDaemon(true);
                 return thread;
             },
@@ -208,6 +224,32 @@ final class Bridge {
                 failed = true;
                 String message = describe(t);
                 logger.error("Fabric command registration callbacks failed: {}", message, t);
+                protocol.error("FABRIC_API_FAILED", message, null, null, null);
+            }
+        }
+
+        if (!failed && fabricContentBridge != null) {
+            try {
+                Set<String> namespaces = new LinkedHashSet<>();
+                for (ModContainer mod : userMods) {
+                    namespaces.addAll(modNamespaces(mod));
+                }
+                List<String> items = fabricContentBridge.collectItemBehaviors(namespaces);
+                List<String> normalized = new ArrayList<>();
+                for (String item : items) {
+                    String id = normalize(item, MAX_ITEM_ID_BYTES).text();
+                    if (isValidItemId(id) && !normalized.contains(id)) {
+                        normalized.add(id);
+                    } else if (!id.isEmpty()) {
+                        logger.warn("Ignoring invalid item behavior id: {}", id);
+                    }
+                }
+                protocol.fabricItemBehaviors(normalized);
+                logger.info("Fabric item behaviors collected: {} item(s)", normalized.size());
+            } catch (Throwable t) {
+                failed = true;
+                String message = describe(t);
+                logger.error("Item behavior collection failed: {}", message, t);
                 protocol.error("FABRIC_API_FAILED", message, null, null, null);
             }
         }
@@ -509,6 +551,10 @@ final class Bridge {
                     handleEventRequest(object);
                     continue;
                 }
+                if ("item_use_request".equals(type)) {
+                    handleItemUseRequest(object);
+                    continue;
+                }
 
                 String preview = trimmed.length() > 200 ? trimmed.substring(0, 200) + "..." : trimmed;
                 protocol.error("PROTOCOL", "unknown command: " + preview, null, null, null);
@@ -719,6 +765,147 @@ final class Bridge {
             }
         }
         protocol.eventResponseOk(event.id(), messages);
+    }
+
+    private static boolean isValidItemId(String id) {
+        if (id == null || id.isEmpty()) {
+            return false;
+        }
+        if (id.getBytes(StandardCharsets.UTF_8).length > MAX_ITEM_ID_BYTES) {
+            return false;
+        }
+        int colon = id.indexOf(':');
+        if (colon <= 0 || colon != id.lastIndexOf(':') || colon == id.length() - 1) {
+            return false;
+        }
+        String namespace = id.substring(0, colon);
+        String path = id.substring(colon + 1);
+        for (int i = 0; i < namespace.length(); i++) {
+            char ch = namespace.charAt(i);
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+                    || ch == '_' || ch == '-' || ch == '.')) {
+                return false;
+            }
+        }
+        for (int i = 0; i < path.length(); i++) {
+            char ch = path.charAt(i);
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+                    || ch == '_' || ch == '-' || ch == '.' || ch == '/')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private record ItemUseRequest(
+            long id, String item, String hand, UUID playerUuid, String playerName) {
+    }
+
+    private void handleItemUseRequest(JsonObject object) {
+        Long id = parseRequestId(object.get("id"));
+        if (id == null) {
+            logger.warn("Ignoring item_use_request without a valid positive id");
+            return;
+        }
+
+        ItemUseRequest request;
+        try {
+            String item = stringValue(object.get("item"));
+            if (!isValidItemId(item)) {
+                throw new IllegalArgumentException("item must be a valid namespaced item id");
+            }
+            String hand = stringValue(object.get("hand"));
+            if (!"main".equals(hand) && !"off".equals(hand)) {
+                throw new IllegalArgumentException("hand must be main or off");
+            }
+            JsonElement playerElement = object.get("player");
+            if (playerElement == null || !playerElement.isJsonObject()) {
+                throw new IllegalArgumentException("player must be an object");
+            }
+            JsonObject player = playerElement.getAsJsonObject();
+            String uuidText = stringValue(player.get("uuid"));
+            if (uuidText == null) {
+                throw new IllegalArgumentException("player.uuid must be a string");
+            }
+            UUID playerUuid;
+            try {
+                playerUuid = UUID.fromString(uuidText);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("player.uuid is not a valid UUID");
+            }
+            String playerName = stringValue(player.get("name"));
+            if (playerName == null || playerName.isEmpty()) {
+                playerName = playerUuid.toString();
+            }
+            if (playerName.getBytes(StandardCharsets.UTF_8).length > MAX_PLAYER_NAME_BYTES
+                    || playerName.codePoints().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException("player.name is invalid");
+            }
+            request = new ItemUseRequest(id, item, hand, playerUuid, playerName);
+        } catch (IllegalArgumentException e) {
+            String message = e.getMessage() == null ? "invalid item_use_request" : e.getMessage();
+            protocol.itemUseResponseError(id, "BAD_REQUEST", normalize(message, MAX_ERROR_BYTES).text());
+            return;
+        }
+
+        if (!ready.get()) {
+            protocol.itemUseResponseError(id, "NOT_READY", "bridge is not ready");
+            return;
+        }
+        if (fabricContentBridge == null) {
+            protocol.itemUseResponseError(
+                    id, "UNSUPPORTED_CONTEXT", "Fabric item-use adapter is not active");
+            return;
+        }
+        try {
+            itemUsePool.execute(() -> executeItemUse(request));
+        } catch (RejectedExecutionException e) {
+            protocol.itemUseResponseError(id, "BUSY", "item-use pool and queue are full");
+        }
+    }
+
+    private void executeItemUse(ItemUseRequest request) {
+        try {
+            ItemUseOutcome outcome = fabricContentBridge.useItem(
+                    request.item(), request.hand(), request.playerUuid(), request.playerName());
+            List<String> messages = new ArrayList<>();
+            int used = 0;
+            int budget = MAX_PROTOCOL_LINE_BYTES - 512;
+            for (String raw : outcome.messages) {
+                if (raw == null) {
+                    continue;
+                }
+                NormalizedText normalized = normalize(raw, MAX_REPLY_BYTES);
+                if (normalized.text().isEmpty()) {
+                    continue;
+                }
+                if (messages.size() >= MAX_ITEM_USE_MESSAGES) {
+                    logger.warn("Item.use messages exceeded the per-use limit; ignoring extra messages");
+                    break;
+                }
+                int size = Json.quote(normalized.text()).getBytes(StandardCharsets.UTF_8).length + 1;
+                if (used + size > budget) {
+                    logger.warn("Item.use messages exceeded the response size limit; ignoring extra messages");
+                    break;
+                }
+                messages.add(normalized.text());
+                used += size;
+            }
+            String result = normalize(outcome.result == null ? "unknown" : outcome.result, 64).text();
+            protocol.itemUseResponseOk(request.id(), result, messages);
+        } catch (ItemUseUnsupportedException e) {
+            String detail = e.getMessage() == null
+                    ? "Item.use used unsupported player/world state"
+                    : e.getMessage();
+            detail = normalize(detail, MAX_ERROR_BYTES).text();
+            logger.warn("Item.use for {} failed: unsupported context: {}", request.item(), detail);
+            protocol.itemUseResponseError(request.id(), "UNSUPPORTED_CONTEXT", detail);
+        } catch (Throwable t) {
+            String detail = describe(t);
+            logger.error("Item.use for {} failed (request id={})", request.item(), request.id(), t);
+            protocol.itemUseResponseError(
+                    request.id(), "ITEM_USE_FAILED", normalize(detail, MAX_ERROR_BYTES).text());
+        }
     }
 
     private static Long parseRequestId(JsonElement element) {
