@@ -1,6 +1,6 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código y prueba sandbox de seguridad completadas (secciones 10 y 11). No se ha implementado la carga de clases de Minecraft ni la integración de Log Cleaner en el supervisor; pendiente de revisión.
+> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). No se ha implementado la carga de clases de Minecraft ni integrado Log Cleaner en el flujo normal de instalación; pendiente decidir el comportamiento de su configuración y empezar (sin iniciar aún) el comando Horizon → mod Java → chat.
 
 ## 1. Objetivo
 
@@ -259,8 +259,18 @@ Detalles de comportamiento fijados para la Tarea 4:
 
 **Primer hito cerrado**: el mod nativo Rust supervisa el bridge Java, Fabric Loader valida y ejecuta `ferroloom-example`, y el mensaje de `onInitialize` aparece en `latest.log` al abrir un mundo, tanto desde el workspace como desde un clon limpio.
 
+### Tarea 6 (completada — cwd de la JVM y Log Cleaner en juego)
+
+- [x] `src/bridge.rs`: `Command::current_dir(&config.instance_dir)` al lanzar la JVM del bridge.
+- [x] Test Rust `supervised_jvm_runs_with_instance_dir_as_cwd`: una JVM falsa escribe una ruta relativa `logs/captured-cwd`; se comprueba que resuelve dentro del `instance_dir` configurado. `fake_config` crea ahora el `instance_dir`.
+- [x] `cargo test --offline` (18 tests), `cargo fmt -- --check` y `cargo clippy --offline --all-targets -- -D warnings` limpios.
+- [x] Log Cleaner 1.0.0 ejecutado **dentro del cliente Horizon headless** (mod nativo + bridge reales) en una instancia temporal con logs falsos, `cwd` externo centinela, ficheros protegidos y centinelas fuera de la instancia; solo borró los 3 ficheros/symlink esperados dentro de `<instance>/logs` y reescribió `<instance>/config/logcleaner.json` (detalle en la sección 12).
+- [x] `.hmod`/instalación nativa actualizada con el cambio (`native-c666da0-57ba90fd5611`), sin cambiar el pin de Horizon. El jar de Log Cleaner se copió a mano en la instancia temporal desde `build/mods/`; no se versiona ni se integró aún en `tools/install_dev.py`.
+
 Trabajo restante fuera del primer hito:
 
+- Integrar Log Cleaner en el flujo normal de instalación y decidir si se acepta que reescriba `config/logcleaner.json` en cada arranque y que el jar 1.0.0 ignore `daysOld`/`silent`.
+- Siguiente etapa pedida para después, **sin empezar todavía**: comando escrito en Horizon que llegue a un mod Java propio y devuelva la respuesta al chat.
 - Cierre limpio real del cliente (GUI/headless) y prueba en juego de Java/bridge ausentes y JVM que falla (hoy cubiertos por tests Rust).
 - Entrypoints `client`/`server`, aviso explícito si un mod declara Mixin y soporte de más APIs de Fabric.
 - Clases de Minecraft, Fabric API real y remapeo de mods; servidor dedicado; sandbox de seguridad.
@@ -434,6 +444,7 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 4. **Tarea 3 (completada)**: `feat(bridge): add JVM bridge and example Fabric mod` — bridge Java, mod de ejemplo y pruebas automáticas; sin supervisor Rust.
 5. **Tarea 4 (completada)**: `feat: supervise JVM bridge asynchronously from native mod` — mod nativo Rust, hilos de lectura concurrentes, buffer y hooks `console_log`, apagado con timeout y pruebas; verificado en `latest.log`.
 6. **Tarea 5 (completada)**: `docs: add README and close first milestone` — README desde cero, verificación en clon limpio, corrección del test `ETXTBSY` y limitaciones actualizadas.
+7. **Tarea 6 (completada)**: `fix: pin bridge JVM cwd and verify Log Cleaner in game` — `current_dir` al `instance_dir`, test Rust y verificación de Log Cleaner dentro del juego en instancia temporal.
 
 ## 8. Riesgos, decisiones y limitaciones actuales
 
@@ -445,6 +456,7 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 - **Protocolo y apagado (Tarea 3)**: stdout es solo NDJSON; `System.out` se redirige a stderr antes de cargar mods. `shutdown` o EOF en stdin ejecuta `System.exit(0)` aunque queden hilos no daemon. Una excepción en `onInitialize` emite `error` (`ENTRYPOINT_FAILED`) sin `entrypoint_ok` ni `ready`, deja el bridge vivo esperando cierre y se registra en stderr. Verificado con `tools/test_bridge.py` (4 pruebas).
 - **Jars de terceros**: no se versionan; se descargan con versiones y SHA-256 fijados. Los mods Fabric y el bridge no viajan dentro del `.hmod`.
 - **Supervisor Rust (Tarea 4)**: `Hooks::register` lanza el hilo supervisor y retorna de inmediato; stdout/stderr se leen en hilos separados; logs van a un buffer acotado y se vuelcan con `console_log` desde `server_starting`/`server_started`/`server_tick`/`server_stopping`; los errores van también a stderr al instante. Java o bridge ausentes y JVM que falla no tumban el juego; si la JVM ignora `shutdown` durante 5 s se mata con `child.kill()` + `wait()`. `Drop` pide apagado y espera acotadamente.
+- **cwd de la JVM y Log Cleaner (Tarea 6)**: la JVM se lanza con `current_dir = instance_dir`, así que rutas relativas como `logs` de Log Cleaner apuntan a la instancia y no al cwd heredado de Horizon. Verificado con un test Rust y dentro del cliente headless con un `cwd` externo centinela; Log Cleaner borró solo los ficheros/symlink coincidentes y viejos de `<instance>/logs` y reescribió `<instance>/config/logcleaner.json`, sin tocar centinelas ni rutas externas.
 - **Empaquetado nativo (resuelto en clon limpio)**: en un clon limpio `cargo horizon-mod check/build` y `horizon-launcher native-build .` funcionan directamente sobre la raíz (verificado en Tarea 5). En el workspace de desarrollo, los checkouts de referencia ignorados en la raíz (`horizon/`, `horizon-mod-template/`, `fabric-loader/`, `fabric-api/`) hacen fallar el empaquetador si se ejecuta allí; para ese caso hay que usar una copia plana de staging o sacar los checkouts de la raíz.
 - **Limitaciones actuales del primer hito**:
   - Solo se invoca el entrypoint `main` (`ModInitializer`); no se ejecutan entrypoints `client`/`server` ni Mixin. Un mod que declare `mixins` no los verá aplicados y el bridge todavía no emite un aviso específico por ello.
@@ -893,12 +905,94 @@ modificación. No se ha cargado ninguna clase de Minecraft.
     para ejecutar Log Cleaner.
   - `tools/fetch_mods.py`: descarga `logcleaner-1.0.0.jar` con URL y SHA-256 fijados
     en `build/mods/` (ignorado por git); no se versiona ni se copia su código.
-- Pendiente antes de integrarlo en el juego:
-  - Fijar `current_dir` de la JVM supervisada al `instance_dir` (y añadir un test que
-    compruebe que `logs` relativo se resuelve dentro de la instancia) para eliminar el
-    riesgo de cwd heredado.
-  - Decidir si se acepta que reescriba `config/logcleaner.json` en cada ejecución y
-    que el jar publicado ignore `daysOld`/`silent`; documentarlo o fijar una versión
-    distinta si se quiere ese comportamiento.
-  - Prueba en juego/instancia real cuando se integre; la prueba actual es solo la
-    instancia temporal aislada.
+- Resuelto en la Tarea 6:
+  - `src/bridge.rs`: fijado `Command::current_dir(&config.instance_dir)` y añadido el test
+    `supervised_jvm_runs_with_instance_dir_as_cwd` que comprueba que `logs` relativo se
+    resuelve dentro de la instancia.
+  - Log Cleaner verificado **dentro del juego** en una instancia temporal aislada
+    (cliente Horizon headless, mod nativo y bridge reales), con resultado en la sección 12.
+- Pendiente:
+  - Integrar Log Cleaner en el flujo normal de instalación (hoy el jar se copia a mano en
+    la instancia temporal desde `build/mods/`).
+  - Decidir si se acepta que reescriba `config/logcleaner.json` en cada ejecución y que
+    el jar publicado ignore `daysOld`/`silent`; documentarlo o fijar una versión distinta
+    si se quiere ese comportamiento.
+
+## 12. Tarea 6: cwd de la JVM y Log Cleaner dentro del juego
+
+Fecha: 2026-12-23. Se fijó `current_dir` de la JVM supervisada al `instance_dir` y se
+verificó Log Cleaner 1.0.0 dentro del cliente Horizon headless en una instancia
+temporal con logs falsos. No se implementó la carga de clases de Minecraft, no se
+cambió el pin de Horizon (`c666da0`) y no se versionó ningún jar de Minecraft ni de
+mods de terceros.
+
+### 12.1 Cambio y pruebas Rust
+
+- `src/bridge.rs`: el `Command` de Java encadena `.current_dir(&config.instance_dir)`
+  después de `--side client`.
+- Test nuevo `bridge::tests::supervised_jvm_runs_with_instance_dir_as_cwd` (Unix): una
+  JVM falsa ejecuta `mkdir -p logs; pwd > logs/captured-cwd`; el test lee
+  `<instance_dir>/logs/captured-cwd` y comprueba que el cwd real es el `instance_dir`.
+  `fake_config` crea ahora el directorio de instancia antes de lanzar el proceso.
+- `cargo test --offline`: **18 tests pasan** (17 previos + el nuevo).
+  `cargo fmt -- --check` y `cargo clippy --offline --all-targets -- -D warnings` sin
+  avisos.
+
+### 12.2 Verificación dentro del juego (instancia temporal)
+
+Todo se ejecutó bajo `/tmp/ferroloom/ferroloom-t6/`, sin tocar las carpetas reales de
+juego del usuario. El mod nativo se compiló en una copia plana (`mod/`) y se instaló
+con `horizon-launcher native-build` en un launcher home aislado
+(`native-c666da0-57ba90fd5611`). La instancia `run1/game` contiene:
+
+- Bridge real instalado con `tools/install_dev.py --instance-dir ... --skip-example` y
+  `build/mods/logcleaner-1.0.0.jar` copiado a `fabric-mods/` (SHA-256 verificado
+  `ddd524aa...c61e798`); Gson 2.14.0 está en `runtime/`.
+- Fixture de `game/logs/`: dos logs viejos coincidentes (`2026-11-01-1.log.gz`,
+  `2025-12-31-0.log.gz`) y un symlink coincidente (`2025-12-30-2.log.gz` →
+  `outside/target.log.gz`); protegidos `latest.log`, `debug.log`, `.bak`, `-10.log.gz`,
+  `.log`, mayúsculas, mes de un dígito, `nested/...`, `notes.txt`, un log coincidente en
+  la raíz de la instancia y `config/other-config.json`; `config/logcleaner.json` con
+  `{"daysOld": 7, "silent": true, "unknownField": "drop-me"}`.
+- Centinelas fuera de la instancia en `outside/` (`logs/...`, `latest.log`,
+  `target.log.gz`) y en un `cwd` externo `run1/cwd/` con su propio
+  `logs/2026-11-01-1.log.gz`.
+- El cliente se lanzó con cwd = `run1/cwd` para detectar cualquier uso del cwd heredado.
+  Para ejercitar el borrado real sin modificar timestamps se usó un wrapper como
+  `FERROLOOM_JAVA` que aplica `LD_PRELOAD` de
+  `/tmp/ferroloom/logcleaner-research/libfaketime_shift.so` con
+  `FAKE_TIME_SHIFT_SECONDS=3456000` (+40 días) **solo al proceso Java**; Horizon no se
+  desplazó.
+
+Comando de cliente (desde `run1/cwd`, con `HORIZON_HOME`/`XDG_*` y
+`--resources /tmp/ferroloom/ferroloom-t6/resources` apuntando a directorios temporales):
+
+```sh
+"$B/horizon-client" --resources /tmp/ferroloom/ferroloom-t6/resources \
+  --home .../home --game-dir .../run1/game --player-dir .../run1/player \
+  --headless --world LogCleanerT6 --test-terrain --frames 900 --timeout-seconds 25
+```
+
+Resultado observado (exit 1 por el timeout headless conocido, con crash report
+`Native Mods: ferroloom 0.1.0, horizon_inventory 0.1.0`; tras terminar no quedó ninguna
+JVM `dev.ferroloom.bridge.Main`):
+
+- `player/logs/latest.log` contiene:
+  ```text
+  [ferroloom] mod discovered: logcleaner 1.0.0 (Log Cleaner)
+  [ferroloom] entrypoint begin: logcleaner stage=main class=altrisi.mods.logcleaner.LogCleaner::run
+  [ferroloom] Log Cleaner: Successfully deleted 3 old log files
+  [ferroloom] entrypoint ok: logcleaner stage=main class=altrisi.mods.logcleaner.LogCleaner::run
+  [ferroloom] bridge ready (mods=1)
+  ```
+- Snapshot antes/después: `removed` = exactamente los tres ficheros/symlink esperados en
+  `game/logs`; `changed` = solo `game/config/logcleaner.json`
+  (`{"daysOld": 7, "silent": true}`, sin `unknownField`); `added` = ninguno.
+- El symlink se borró sin tocar `outside/target.log.gz`; `outside/`, `run1/cwd/logs/...`
+  y todos los ficheros protegidos quedaron idénticos. No se creó `run1/cwd/config`,
+  confirmando que la JVM usó `instance_dir` como cwd.
+
+Limitaciones de esta verificación: Log Cleaner no está aún integrado en
+`tools/install_dev.py` (se copió a mano en la instancia temporal) y el cliente headless
+sigue saliendo con código 1 por el timeout conocido; la limpieza real de Log Cleaner,
+la apertura del mundo y el volcado a `latest.log` sí quedaron verificados.

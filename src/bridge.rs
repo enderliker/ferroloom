@@ -360,6 +360,7 @@ pub fn run_supervisor(config: Config, runtime: Arc<BridgeRuntime>, shutdown_time
         .arg(&config.instance_dir)
         .arg("--side")
         .arg("client")
+        .current_dir(&config.instance_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -827,8 +828,10 @@ mod tests {
     }
 
     fn fake_config(temp: &TempDir, java: PathBuf, bridge_dir: PathBuf) -> Config {
+        let instance_dir = temp.path().join("instance");
+        std::fs::create_dir_all(&instance_dir).expect("create instance dir");
         Config {
-            instance_dir: temp.path().join("instance"),
+            instance_dir,
             mods_dir: temp.path().join("mods"),
             bridge_dir,
             java,
@@ -884,6 +887,33 @@ mod tests {
             entry.level == LogLevel::Error
                 && entry.line.contains("bridge runtime directory not found")
         }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn supervised_jvm_runs_with_instance_dir_as_cwd() {
+        let temp = TempDir::new("cwd");
+        let bridge_dir = temp.path().join("bridge");
+        std::fs::create_dir_all(&bridge_dir).unwrap();
+        std::fs::write(bridge_dir.join("ferroloom-bridge.jar"), b"").unwrap();
+        let java = temp.path().join("java");
+        write_script(
+            &java,
+            "#!/bin/sh\nmkdir -p logs\npwd > logs/captured-cwd\nexit 0\n",
+        );
+        let config = fake_config(&temp, java, bridge_dir);
+        let instance_dir = config.instance_dir.clone();
+        let runtime = Arc::new(BridgeRuntime::new());
+        run_supervisor(config, runtime.clone(), Duration::from_millis(200));
+
+        let capture = instance_dir.join("logs").join("captured-cwd");
+        let actual = std::fs::read_to_string(&capture)
+            .expect("relative logs path must resolve under instance_dir");
+        assert_eq!(
+            std::fs::canonicalize(actual.trim()).unwrap(),
+            std::fs::canonicalize(&instance_dir).unwrap()
+        );
+        let _ = runtime.drain_logs();
     }
 
     #[cfg(unix)]

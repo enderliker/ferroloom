@@ -107,7 +107,7 @@ cargo horizon-mod check target/horizon-mod/ferroloom.hmod
 Resultados esperados:
 
 - `tools/test_bridge.py`: `All 4 bridge tests passed.`
-- `cargo test`: 17 tests pasan. El test de integración
+- `cargo test`: 18 tests pasan. El test de integración
   `full_flow_with_example_mod_logs_and_shuts_down_cleanly` lanza la JVM real y necesita
   los artefactos de los pasos 2–3 (`runtime/`, `build/bridge/ferroloom-bridge.jar`,
   `examples/fabric-mod/build/ferroloom-example.jar`), por eso se ejecuta después de
