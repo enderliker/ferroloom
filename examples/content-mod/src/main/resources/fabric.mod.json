@@ -3,7 +3,7 @@
   "id": "ferroloom_content",
   "version": "1.0.0",
   "name": "FerroLoom Content",
-  "description": "Item, model, texture, name and recipe experiment.",
+  "description": "Item and ruby ore block experiment.",
   "environment": "client",
   "entrypoints": {
     "main": ["dev.ferroloom.content.ContentMod"]

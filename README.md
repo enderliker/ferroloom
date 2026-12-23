@@ -41,9 +41,13 @@ Detalle de arquitectura, decisiones y verificaciones: [`PLAN.md`](PLAN.md) y
   `tools/build_content_mod.py`, `tools/generate_content_mod.py` y
   `tools/test_content_generation.py` generan un `.hmod` de contenido desde un mod
   Fabric (`examples/content-mod/`, ítem `ferroloom_content:ruby` con modelo, textura,
-  nombre, receta y pestaña); los `.hmod` generados van a `build/generated-content/` y
-  no se versionan. No es soporte completo: no hay Mixin, ni comportamiento arbitrario,
-  ni contexto de jugador/mundo/servidor.
+  nombre, receta y pestaña); la Tarea 12 (sección 18) añade bloques simples:
+  `ferroloom_content:ruby_ore` con BlockItem, blockstate, modelo, textura, nombre,
+  dureza 3.0, pico de piedra o mejor y loot table que suelta el rubí. Los `.hmod`
+  generados van a `build/generated-content/` y no se versionan. No es soporte
+  completo: no hay Mixin, ni comportamiento arbitrario, ni contexto de
+  jugador/mundo/servidor, y las clases de bloque/estados no representables se avisan
+  y se omiten.
 - **Sin servidor dedicado**: el primer hito es lado cliente; el servidor integrado de un
   mundo es lo que dispara los hooks que vuelcan logs a `latest.log`.
 - **Sin sandbox de seguridad**: la JVM es un proceso local normal con acceso a ficheros

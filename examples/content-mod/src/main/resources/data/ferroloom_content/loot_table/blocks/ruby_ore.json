@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:block",
+  "pools": [
+    {
+      "condition": {
+        "type": "minecraft:survives_explosion"
+      },
+      "entries": [
+        {
+          "type": "minecraft:item",
+          "name": "ferroloom_content:ruby"
+        }
+      ],
+      "rolls": 1
+    }
+  ],
+  "random_sequence": "ferroloom_content:blocks/ruby_ore"
+}

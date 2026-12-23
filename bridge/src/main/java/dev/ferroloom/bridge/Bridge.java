@@ -258,6 +258,51 @@ final class Bridge {
                 items.add(item);
             }
             content.add("items", items);
+            JsonArray blocks = new JsonArray();
+            for (BlockRegistration registration : collection.blocks) {
+                JsonObject block = new JsonObject();
+                block.addProperty("kind", registration.kind);
+                block.addProperty("id", registration.id);
+                block.addProperty("javaClass", registration.javaClass);
+                block.addProperty("template", registration.template);
+                JsonObject properties = new JsonObject();
+                for (Map.Entry<String, Object> property : registration.properties.entrySet()) {
+                    Object value = property.getValue();
+                    if (value instanceof Number number) {
+                        properties.addProperty(property.getKey(), number);
+                    } else if (value instanceof Boolean bool) {
+                        properties.addProperty(property.getKey(), bool);
+                    } else if (value != null) {
+                        properties.addProperty(property.getKey(), value.toString());
+                    }
+                }
+                block.add("properties", properties);
+                block.addProperty("hasBlockItem", registration.hasBlockItem);
+                if (registration.blockItemId != null) {
+                    block.addProperty("blockItemId", registration.blockItemId);
+                }
+                block.addProperty(
+                        "useBlockDescriptionPrefix", registration.useBlockDescriptionPrefix);
+                if (registration.maxStackSize != null) {
+                    block.addProperty("maxStackSize", registration.maxStackSize);
+                }
+                if (registration.rarity != null) {
+                    block.addProperty("rarity", registration.rarity);
+                }
+                JsonArray warnings = new JsonArray();
+                for (String warning : registration.warnings) {
+                    warnings.add(warning);
+                }
+                block.add("warnings", warnings);
+                blocks.add(block);
+            }
+            content.add("blocks", blocks);
+            JsonArray warnings = new JsonArray();
+            for (String warning : collection.warnings) {
+                warnings.add(warning);
+                logger.warn("content warning: {}", warning);
+            }
+            content.add("warnings", warnings);
             JsonObject creativeTabs = new JsonObject();
             for (Map.Entry<String, List<String>> entry : collection.creativeTabItems.entrySet()) {
                 JsonArray tabItems = new JsonArray();

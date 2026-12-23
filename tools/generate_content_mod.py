@@ -13,6 +13,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -23,6 +24,26 @@ from test_bridge import BridgeProcess
 
 HORIZON_ID = re.compile(r"^[a-z0-9_]{1,64}$")
 DEFAULT_OUT = BUILD / "generated-content"
+BLOCK_PROPERTY_KEYS = {
+    "hardness",
+    "explosion_resistance",
+    "requires_tool",
+    "light",
+    "friction",
+    "map_color",
+    "sounds",
+    "push_reaction",
+    "occludes",
+    "replaceable",
+    "ignited_by_lava",
+    "random_ticks",
+    "render_shape",
+    "dynamic_light",
+    "destroy_overlay",
+    "instrument",
+    "skip_same_block_faces",
+    "redstone_conductor",
+}
 
 
 def _copy_mod_files(jar: zipfile.ZipFile, namespaces: set[str], files: dict[str, bytes]) -> None:
@@ -32,9 +53,17 @@ def _copy_mod_files(jar: zipfile.ZipFile, namespaces: set[str], files: dict[str,
         if not (name.startswith("assets/") or name.startswith("data/")):
             continue
         parts = name.split("/", 2)
-        if len(parts) < 3 or parts[1] not in namespaces:
+        if len(parts) < 3:
             continue
-        files[name] = jar.read(name)
+        namespace, rest = parts[1], parts[2]
+        if namespace in namespaces:
+            files[name] = jar.read(name)
+        elif (
+            name.startswith("data/")
+            and namespace in ("minecraft", "c")
+            and rest.startswith("tags/")
+        ):
+            files[name] = jar.read(name)
 
 
 def _item_declaration(item: dict) -> dict:
@@ -45,6 +74,42 @@ def _item_declaration(item: dict) -> dict:
     rarity = item.get("rarity")
     if rarity and rarity != "common":
         declaration["rarity"] = rarity
+    return declaration
+
+
+def _block_declaration(block: dict) -> dict:
+    block_id = block.get("id", "?")
+    declaration: dict = {"template": block["template"]}
+    properties = block.get("properties") or {}
+    if not isinstance(properties, dict):
+        raise RuntimeError(f"block {block_id}: properties must be an object")
+    unknown = sorted(set(properties) - BLOCK_PROPERTY_KEYS)
+    if unknown:
+        raise RuntimeError(
+            f"block {block_id}: unrepresentable Horizon block propert"
+            f"{'y' if len(unknown) == 1 else 'ies'} {unknown}; refusing to substitute"
+        )
+    if properties:
+        declaration["properties"] = properties
+    if block.get("hasBlockItem") is False:
+        declaration["item"] = False
+    else:
+        if block.get("useBlockDescriptionPrefix") is False:
+            declaration["use_block_description_prefix"] = False
+        components: dict = {}
+        max_stack = block.get("maxStackSize")
+        if max_stack is not None and max_stack != 64:
+            components["minecraft:max_stack_size"] = max_stack
+        rarity = block.get("rarity")
+        if rarity and rarity != "common":
+            components["minecraft:rarity"] = rarity
+        if components:
+            declaration["components"] = components
+    warnings = block.get("warnings") or []
+    if warnings:
+        raise RuntimeError(
+            f"block {block_id}: bridge reported unrepresentable block: {'; '.join(warnings)}"
+        )
     return declaration
 
 
@@ -152,23 +217,51 @@ def generate_content_mod(
     namespaces.add(metadata["id"])
     extra_namespaces = sorted(ns for ns in namespaces if ns != metadata["id"])
 
+    content_report = mod_report.get("content", {})
+    content_warnings = list(content_report.get("warnings") or [])
+    for block in content_report.get("blocks", []):
+        for warning in block.get("warnings") or []:
+            content_warnings.append(str(warning))
+    for warning in content_warnings:
+        print(f"[ferroloom] WARNING: {metadata['id']}: {warning}", file=sys.stderr)
+
     files: dict[str, bytes] = {}
     with zipfile.ZipFile(mod_jar) as jar:
         _copy_mod_files(jar, namespaces, files)
 
-    items = mod_report.get("content", {}).get("items", [])
-    for item in items:
+    blocks = content_report.get("blocks", [])
+    declared_blocks: list[dict] = []
+    for block in blocks:
+        if block.get("kind") != "block":
+            continue
+        namespace, path = block["id"].split(":", 1)
+        if namespace not in namespaces:
+            continue
+        declaration = _block_declaration(block)
+        declared_blocks.append({**block, "declaration": declaration})
+        files[f"data/{namespace}/horizon/block/{path}.json"] = (
+            json.dumps(declaration, ensure_ascii=False, indent=2) + "\n"
+        ).encode("utf-8")
+
+    block_ids = {block["id"] for block in declared_blocks}
+    items = []
+    for item in content_report.get("items", []):
         if item.get("kind") != "item":
             continue
         namespace, path = item["id"].split(":", 1)
         if namespace not in namespaces:
             continue
+        if item["id"] in block_ids:
+            raise RuntimeError(
+                f"item {item['id']}: also declared as a block's item; refusing duplicate"
+            )
+        items.append(item)
         declaration = _item_declaration(item)
         files[f"data/{namespace}/horizon/item/{path}.json"] = (
             json.dumps(declaration, ensure_ascii=False, indent=2) + "\n"
         ).encode("utf-8")
 
-    if not items and not files:
+    if not items and not declared_blocks and not files:
         return None
 
     if not HORIZON_ID.match(metadata["id"]):
@@ -177,12 +270,15 @@ def generate_content_mod(
             "id/namespace mapping is not implemented yet"
         )
 
-    if items:
-        item_ids = [item["id"] for item in items]
+    created_ids = [item["id"] for item in items]
+    created_ids.extend(
+        block["id"] for block in declared_blocks if block.get("hasBlockItem") is not False
+    )
+    if created_ids:
         creative_tab = {
             "title": metadata.get("name", metadata["id"]),
-            "icon": item_ids[0],
-            "items": item_ids,
+            "icon": created_ids[0],
+            "items": created_ids,
         }
         files[f"data/{metadata['id']}/horizon/creative_tab/items.json"] = (
             json.dumps(creative_tab, ensure_ascii=False, indent=2) + "\n"
@@ -208,7 +304,10 @@ def generate_content_mod(
             archive.writestr(name, files[name])
 
     validate_hmod(hmod)
-    print(f"generated {hmod} ({len(items)} item(s), {len(files)} content file(s))")
+    print(
+        f"generated {hmod} ({len(items)} item(s), {len(declared_blocks)} block(s), "
+        f"{len(files)} content file(s))"
+    )
     print(f"tree -> {tree_dir}")
     return hmod
 

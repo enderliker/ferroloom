@@ -16,20 +16,12 @@ CONTENT_DIR = ROOT / "examples" / "content-mod"
 CONTENT_JAR = CONTENT_DIR / "build" / "ferroloom-content.jar"
 
 
-def make_texture(path: Path, size: int = 16) -> None:
-    """Write a small deterministic own 16x16 RGBA item texture (no third-party art)."""
+def _write_png(path: Path, size: int, pixels: list[tuple[int, int, int, int]]) -> None:
     rows = []
     for y in range(size):
         row = bytearray([0])  # PNG filter type: None
         for x in range(size):
-            dx = x - (size - 1) / 2
-            dy = y - (size - 1) / 2
-            inside = dx * dx + dy * dy <= (size * 0.42) ** 2
-            if inside:
-                highlight = (x + y) < size - 4
-                row.extend((255, 70, 95, 255) if highlight else (170, 20, 55, 255))
-            else:
-                row.extend((0, 0, 0, 0))
+            row.extend(pixels[y * size + x])
         rows.append(bytes(row))
     raw = b"".join(rows)
 
@@ -47,6 +39,41 @@ def make_texture(path: Path, size: int = 16) -> None:
     png += chunk(b"IEND", b"")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(png)
+
+
+def make_texture(path: Path, size: int = 16) -> None:
+    """Write a small deterministic own 16x16 RGBA item texture (no third-party art)."""
+    pixels = []
+    for y in range(size):
+        for x in range(size):
+            dx = x - (size - 1) / 2
+            dy = y - (size - 1) / 2
+            inside = dx * dx + dy * dy <= (size * 0.42) ** 2
+            if inside:
+                highlight = (x + y) < size - 4
+                pixels.append((255, 70, 95, 255) if highlight else (170, 20, 55, 255))
+            else:
+                pixels.append((0, 0, 0, 0))
+    _write_png(path, size, pixels)
+
+
+def make_block_texture(path: Path, size: int = 16) -> None:
+    """Write a deterministic own 16x16 stone-and-ruby ore texture."""
+    pixels = []
+    for y in range(size):
+        for x in range(size):
+            stone = (118, 118, 122, 255) if (x + y) % 3 else (108, 108, 114, 255)
+            if (x + y * 3) % 5 == 0:
+                stone = (128, 128, 132, 255)
+            pixels.append(stone)
+    for cx, cy in ((3, 4), (10, 3), (6, 10), (11, 11), (13, 6), (2, 12)):
+        for dy in range(-1, 2):
+            for dx in range(-1, 2):
+                if abs(dx) + abs(dy) <= 1 and 0 <= cx + dx < size and 0 <= cy + dy < size:
+                    pixels[(cy + dy) * size + cx + dx] = (
+                        (255, 90, 110, 255) if dx + dy < 0 else (176, 24, 58, 255)
+                    )
+    _write_png(path, size, pixels)
 
 
 def build_content_mod() -> Path:
@@ -76,6 +103,7 @@ def build_content_mod() -> Path:
     resources = CONTENT_DIR / "src" / "main" / "resources"
     shutil.copytree(resources, classes, dirs_exist_ok=True)
     make_texture(classes / "assets" / "ferroloom_content" / "textures" / "item" / "ruby.png")
+    make_block_texture(classes / "assets" / "ferroloom_content" / "textures" / "block" / "ruby_ore.png")
     CONTENT_JAR.parent.mkdir(parents=True, exist_ok=True)
     CONTENT_JAR.unlink(missing_ok=True)
     run([tool("jar"), "--create", "--file", str(CONTENT_JAR), "-C", str(classes), "."])

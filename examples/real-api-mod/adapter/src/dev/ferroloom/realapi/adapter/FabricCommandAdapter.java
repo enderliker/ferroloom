@@ -4,6 +4,7 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.tree.CommandNode;
 
+import dev.ferroloom.bridge.BlockRegistration;
 import dev.ferroloom.bridge.ContentCollection;
 import dev.ferroloom.bridge.ContentRegistration;
 import dev.ferroloom.bridge.FabricCommandBridge;
@@ -35,9 +36,15 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.flag.FeatureFlagSet;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -251,16 +258,208 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                 });
     }
 
+    private static String soundBlockId(SoundType sound) {
+        if (sound == SoundType.STONE) {
+            return "minecraft:stone";
+        }
+        if (sound == SoundType.WOOD) {
+            return "minecraft:oak_planks";
+        }
+        if (sound == SoundType.GRAVEL) {
+            return "minecraft:gravel";
+        }
+        if (sound == SoundType.GRASS) {
+            return "minecraft:grass_block";
+        }
+        if (sound == SoundType.SAND) {
+            return "minecraft:sand";
+        }
+        if (sound == SoundType.METAL) {
+            return "minecraft:iron_block";
+        }
+        if (sound == SoundType.GLASS) {
+            return "minecraft:glass";
+        }
+        if (sound == SoundType.WOOL) {
+            return "minecraft:white_wool";
+        }
+        if (sound == SoundType.SNOW) {
+            return "minecraft:snow_block";
+        }
+        if (sound == SoundType.DEEPSLATE) {
+            return "minecraft:deepslate";
+        }
+        if (sound == SoundType.NETHERRACK) {
+            return "minecraft:netherrack";
+        }
+        if (sound == SoundType.NETHER_BRICKS) {
+            return "minecraft:nether_bricks";
+        }
+        if (sound == SoundType.TUFF) {
+            return "minecraft:tuff";
+        }
+        if (sound == SoundType.CALCITE) {
+            return "minecraft:calcite";
+        }
+        if (sound == SoundType.COPPER) {
+            return "minecraft:copper_block";
+        }
+        return null;
+    }
+
+    private static void collectBlocks(
+            Collection<String> namespaces,
+            Map<Block, Item> blockItems,
+            ContentCollection result) {
+        for (Map.Entry<ResourceKey<Block>, Block> entry : BuiltInRegistries.BLOCK.entrySet()) {
+            Identifier id = entry.getKey().identifier();
+            if (!namespaces.contains(id.getNamespace())) {
+                continue;
+            }
+            Block block = entry.getValue();
+            String className = block.getClass().getName();
+            BlockState state = block.defaultBlockState();
+            List<String> problems = new ArrayList<>();
+            if (!"net.minecraft.world.level.block.Block".equals(className)) {
+                problems.add("block class " + className
+                        + " is not representable yet (only simple net.minecraft.world.level.block.Block)");
+            }
+            if (block instanceof EntityBlock || state.hasBlockEntity()) {
+                problems.add("block entity is not representable yet");
+            }
+            Collection<Property<?>> stateProperties = block.getStateDefinition().getProperties();
+            if (!stateProperties.isEmpty()) {
+                List<String> names = new ArrayList<>();
+                for (Property<?> property : stateProperties) {
+                    names.add(property.getName());
+                }
+                problems.add("block state properties " + names + " are not representable yet");
+            }
+            String sound = soundBlockId(state.getSoundType());
+            if (sound == null) {
+                problems.add("sound type " + state.getSoundType()
+                        + " is not mapped to a vanilla block sound");
+            }
+            int mapColor = block.defaultMapColor().id;
+            if (mapColor < 0 || mapColor > 61) {
+                problems.add("map color id " + mapColor + " is outside Horizon's 0..61 range");
+            }
+            if (!problems.isEmpty()) {
+                for (String problem : problems) {
+                    result.warnings.add("block " + id + ": " + problem + "; block skipped");
+                }
+                continue;
+            }
+
+            BlockRegistration registration = new BlockRegistration();
+            registration.id = id.toString();
+            registration.javaClass = className;
+            registration.template = "minecraft:stone";
+            registration.properties.put("hardness", block.defaultDestroyTime());
+            registration.properties.put("explosion_resistance", block.getExplosionResistance());
+            registration.properties.put("requires_tool", state.requiresCorrectToolForDrops());
+            int light = state.getLightEmission();
+            if (light != 0) {
+                registration.properties.put("light", light);
+            }
+            registration.properties.put("friction", block.getFriction());
+            registration.properties.put("map_color", mapColor);
+            registration.properties.put("sounds", sound);
+            registration.properties
+                    .put("push_reaction", state.getPistonPushReaction().name());
+            registration.properties.put("occludes", state.canOcclude());
+            registration.properties.put("replaceable", state.canBeReplaced());
+            registration.properties.put("ignited_by_lava", state.ignitedByLava());
+            if (state.isRandomlyTicking()) {
+                registration.properties.put("random_ticks", true);
+            }
+            String renderShape = state.getRenderShape().name();
+            if (!"MODEL".equals(renderShape)) {
+                registration.properties.put("render_shape", renderShape);
+            }
+
+            Item blockItem = blockItems.get(block);
+            if (blockItem == null) {
+                registration.hasBlockItem = false;
+                result.blocks.add(registration);
+                continue;
+            }
+            Identifier itemId = BuiltInRegistries.ITEM.getKey(blockItem);
+            registration.blockItemId = itemId == null ? null : itemId.toString();
+            if (itemId == null || !itemId.equals(id)) {
+                result.warnings.add("block " + id + ": block item id " + registration.blockItemId
+                        + " differs from the block id; block skipped (not substituted)");
+                continue;
+            }
+            if (!"net.minecraft.world.item.BlockItem".equals(blockItem.getClass().getName())) {
+                result.warnings.add("block " + id + ": block item class "
+                        + blockItem.getClass().getName()
+                        + " is not representable yet; block skipped");
+                continue;
+            }
+            String descriptionId = blockItem.getDescriptionId();
+            String blockDescription = "block." + id.getNamespace() + "." + id.getPath();
+            String itemDescription = "item." + id.getNamespace() + "." + id.getPath();
+            if (blockDescription.equals(descriptionId)) {
+                registration.useBlockDescriptionPrefix = true;
+            } else if (itemDescription.equals(descriptionId)) {
+                registration.useBlockDescriptionPrefix = false;
+            } else {
+                result.warnings.add("block " + id + ": block item description id "
+                        + descriptionId + " is not representable yet; block skipped");
+                continue;
+            }
+            registration.maxStackSize = blockItem.getDefaultMaxStackSize();
+            registration.rarity = new ItemStack(blockItem)
+                    .getRarity().name().toLowerCase(Locale.ROOT);
+            result.blocks.add(registration);
+        }
+    }
+
     @Override
     public ContentCollection collectContent(Collection<String> namespaces) throws Exception {
         bindComponents(namespaces);
         ContentCollection result = new ContentCollection();
+        Map<Block, Item> blockItems = new IdentityHashMap<>();
+        for (Map.Entry<ResourceKey<Item>, Item> entry : BuiltInRegistries.ITEM.entrySet()) {
+            if (entry.getValue() instanceof BlockItem blockItem) {
+                blockItems.put(blockItem.getBlock(), entry.getValue());
+            }
+        }
+        collectBlocks(namespaces, blockItems, result);
+        Set<String> blockIds = new LinkedHashSet<>();
+        Set<String> skippedBlockIds = new LinkedHashSet<>();
+        for (BlockRegistration block : result.blocks) {
+            blockIds.add(block.id);
+        }
+        for (Map.Entry<ResourceKey<Block>, Block> entry : BuiltInRegistries.BLOCK.entrySet()) {
+            Identifier id = entry.getKey().identifier();
+            if (!namespaces.contains(id.getNamespace())) {
+                continue;
+            }
+            if (!blockIds.contains(id.toString())) {
+                skippedBlockIds.add(id.toString());
+            }
+        }
         for (Map.Entry<ResourceKey<Item>, Item> entry : BuiltInRegistries.ITEM.entrySet()) {
             Identifier id = entry.getKey().identifier();
             if (!namespaces.contains(id.getNamespace())) {
                 continue;
             }
             Item item = entry.getValue();
+            if (item instanceof BlockItem blockItem) {
+                Identifier blockId = BuiltInRegistries.BLOCK.getKey(blockItem.getBlock());
+                if (blockId != null && namespaces.contains(blockId.getNamespace())) {
+                    // The block declaration generates its own block item; skipped blocks
+                    // already have a warning and must not silently become a plain item.
+                    if (!blockIds.contains(blockId.toString())
+                            && !skippedBlockIds.contains(blockId.toString())) {
+                        result.warnings.add("item " + id + ": BlockItem for block " + blockId
+                                + " has no block declaration");
+                    }
+                    continue;
+                }
+            }
             ItemStack stack = new ItemStack(item);
             result.items.add(new ContentRegistration(
                     "item",

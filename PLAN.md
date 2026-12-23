@@ -1,6 +1,6 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). **Tarea 8 completada**: eventos de entrada/salida de jugadores con protocolo v3, `playerSession`, API Java de eventos, saludo de `ferroloom-example` y verificación en juego (sección 14). **Tarea 9 completada (prueba de viabilidad)**: mod de ejemplo con APIs estándar de Fabric (`CommandRegistrationCallback`, Brigadier y `Component`, sin `dev.ferroloom.api`) ejecutando `/saludo` en el chat de Horizon mediante el jar local de Minecraft 26.3 en solo lectura + adaptadores mínimos; protocolo v4 (sección 15). **Tarea 10 completada (prueba de viabilidad de contenido)**: Fabric API 0.170.0+26.3 real en el classpath de juego, mod de ejemplo que registra un ítem y genera un `.hmod` de contenido con modelo, textura, nombre, receta y pestaña creativa; verificado en una instancia temporal (sección 16). **Tarea 11 completada**: comando único `tools/sync_content_mods.py` que genera, valida, instala y activa el contenido de `fabric-mods/` en `horizon-mods/`, sincroniza solo cambios y retira solo lo generado por FerroLoom; integrado en `run-test.sh` e instalado el mod del rubí en la instancia de prueba (sección 17). Sigue sin integrarse Log Cleaner en el flujo normal de instalación ni existir soporte general para comportamiento/Mixin/renderizado.
+> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). **Tarea 8 completada**: eventos de entrada/salida de jugadores con protocolo v3, `playerSession`, API Java de eventos, saludo de `ferroloom-example` y verificación en juego (sección 14). **Tarea 9 completada (prueba de viabilidad)**: mod de ejemplo con APIs estándar de Fabric (`CommandRegistrationCallback`, Brigadier y `Component`, sin `dev.ferroloom.api`) ejecutando `/saludo` en el chat de Horizon mediante el jar local de Minecraft 26.3 en solo lectura + adaptadores mínimos; protocolo v4 (sección 15). **Tarea 10 completada (prueba de viabilidad de contenido)**: Fabric API 0.170.0+26.3 real en el classpath de juego, mod de ejemplo que registra un ítem y genera un `.hmod` de contenido con modelo, textura, nombre, receta y pestaña creativa; verificado en una instancia temporal (sección 16). **Tarea 11 completada**: comando único `tools/sync_content_mods.py` que genera, valida, instala y activa el contenido de `fabric-mods/` en `horizon-mods/`, sincroniza solo cambios y retira solo lo generado por FerroLoom; integrado en `run-test.sh` e instalado el mod del rubí en la instancia de prueba (sección 17). **Tarea 12 completada (bloques sencillos)**: el bridge observa `BuiltInRegistries.BLOCK`, el generador emite declaraciones `horizon/block/`, y `ferroloom_content:ruby_ore` (BlockItem, modelo, textura, nombre, dureza 3.0, pico de piedra o mejor y loot table que suelta el rubí) se verificó colocando, rompiendo y obteniendo el rubí en una instancia temporal (sección 18). Sigue sin integrarse Log Cleaner en el flujo normal de instalación ni existir soporte general para comportamiento/Mixin/renderizado.
 
 ## 1. Objetivo
 
@@ -2262,3 +2262,113 @@ En `<instancia-de-prueba>`:
   habrá que pasarlo o integrarlo en el lanzamiento.
 - La retirada de un `.hmod` gestionado se niega si su SHA-256 ya no coincide con el
   registrado (se asume modificado fuera de FerroLoom) y avisa.
+
+## 18. Tarea 12: bloques sencillos en el contenido generado
+
+Fecha: 2026-12-23. Objetivo: ampliar la prueba de contenido y la sincronización para
+registrar un bloque de mineral de rubí con su BlockItem, modelo, textura, nombre y loot
+table que suelte el rubí al picarlo, requerir la herramienta correcta y tener dureza
+similar a un mineral. No se cambió el pin de Horizon (`c666da0`), no se tocó el mod
+nativo Rust y no se versionaron jars, assets ni `.hmod` generados.
+
+### 18.1 Observación de bloques en el bridge
+
+- `bridge/.../BlockRegistration.java` (nuevo) y `ContentCollection`: lista `blocks` y
+  lista `warnings`; `Bridge.writeContentReport` las serializa en el informe JSON y
+  registra cada warning también en el log del bridge.
+- `examples/real-api-mod/adapter/.../FabricCommandAdapter.collectContent` recorre
+  `BuiltInRegistries.BLOCK` de los namespaces del mod. En este corte solo representa
+  bloques cuya clase es exactamente `net.minecraft.world.level.block.Block`, sin
+  `EntityBlock`/block entity y sin propiedades de estado. Cualquier otra clase, estado,
+  block entity, sonido no mapeado o color de mapa fuera de rango añade un warning
+  explícito (`block <id>: ...; block skipped`) y **no** se sustituye por otro bloque.
+- Para un bloque simple se usa la plantilla `minecraft:stone` y se extraen y emiten
+  propiedades reales: `hardness`, `explosion_resistance`, `requires_tool`, `light`
+  (si no es 0), `friction`, `map_color`, `sounds` (mapeo explícito de `SoundType` a un
+  bloque vanilla; `STONE` incluido), `push_reaction`, `occludes`, `replaceable`,
+  `ignited_by_lava`, `random_ticks` (si aplica) y `render_shape` (si no es `MODEL`).
+- Se observa el `BlockItem` asociado (`item instanceof BlockItem`): debe ser
+  `net.minecraft.world.item.BlockItem` con el mismo id que el bloque. Se capturan
+  `use_block_description_prefix` (según `getDescriptionId()`), `maxStackSize` y
+  `rarity`. Los BlockItem de bloques del namespace no se emiten como ítems sueltos
+  (la declaración de bloque genera su propio BlockItem); si el bloque se omitió por no
+  ser representable, su BlockItem también se omite con el warning ya emitido, nunca se
+  convierte en un ítem genérico.
+- Fixture nuevo `tests/fixtures/unsupported-block/` con una subclase `CustomBlock`;
+  `test_content_generation.py` comprueba que el generador imprime un warning claro con
+  `CustomBlock`, `not representable` y `block skipped`, y no genera contenido para ese
+  bloque.
+
+### 18.2 Generador y mod de ejemplo
+
+- `tools/generate_content_mod.py`:
+  - emite `data/<ns>/horizon/block/<path>.json` para cada bloque observado; rechaza con
+    error explícito cualquier propiedad Horizon desconocida o warning del bloque en vez
+    de sustituirla en silencio;
+  - copia del jar los recursos propios (`assets/<ns>/**`, `data/<ns>/**`) y también los
+    tags compartidos permitidos (`data/minecraft/tags/**` y `data/c/tags/**`);
+  - añade los bloques con BlockItem a la pestaña creativa generada y evita duplicar el
+    BlockItem como `horizon/item/`.
+- `examples/content-mod` (`dev.ferroloom.content.ContentMod`):
+  - registra `ferroloom_content:ruby_ore` como `Block` con
+    `Properties.setId(...).strength(3.0F, 3.0F).requiresCorrectToolForDrops().sound(SoundType.STONE)`
+    y su `BlockItem` `ferroloom_content:ruby_ore` con `useBlockDescriptionPrefix()`;
+  - añade recursos propios: `blockstates/ruby_ore.json`, `models/block/ruby_ore.json`,
+    `items/ruby_ore.json`, `lang/en_us.json` (`block.ferroloom_content.ruby_ore =
+    "Ruby Ore"`), `loot_table/blocks/ruby_ore.json` (suelta
+    `ferroloom_content:ruby`), tags `data/minecraft/tags/block/mineable/pickaxe.json` y
+    `needs_stone_tool.json`, y texturas PNG 16×16 propias generadas por
+    `tools/build_content_mod.py` (ítem rubí y bloque de mineral; no versionadas).
+- El `.hmod` generado contiene 16 entradas: manifiesto, blockstate, modelo de bloque,
+  definición de ítem del bloque, modelos/texturas de ítem y bloque, lang, loot table,
+  receta, declaraciones `horizon/block/ruby_ore.json` y `horizon/item/ruby.json`,
+  pestaña creativa con ambos ids y los dos tags. `cargo horizon-mod check` lo acepta sin
+  warnings.
+
+### 18.3 Pruebas y verificación en instancia temporal
+
+- `python3 tools/test_content_generation.py` (actualizado + fixture de bloque no
+  soportado), `python3 tools/test_sync_content_mods.py`,
+  `python3 tools/test_bridge.py` (8 tests), `python3 tools/test_real_api.py`,
+  `cargo test --offline` (38 tests), `cargo fmt -- --check` y
+  `cargo clippy --offline --all-targets -- -D warnings`: todo pasa.
+- Verificación headless en `/tmp/ferroloom/ferroloom-t12/run2` (mundo nuevo `T12Block2`,
+  `horizon-client --headless`, sin tocar instancias ni mundos reales del usuario; exit 0):
+  - `/item replace entity @s hotbar.0 with ferroloom_content:ruby_ore 1` →
+    `Replaced 1 slot(s) ... [Ruby Ore]`; `/execute if items ...` → `Test passed.
+    Count: 1`.
+  - `use_block` del BlockItem sobre `1 99 0` (paquete de colocación real del jugador) →
+    `/execute if block 1 100 0 ferroloom_content:ruby_ore` → `Test passed`: el bloque se
+    colocó desde el BlockItem.
+  - Con la mano (`break` y tick) el bloque desaparece (`/execute unless block ...` →
+    `Test passed`) y `/clear @s ferroloom_content:ruby` → `No items were found`: no
+    suelta nada sin herramienta correcta.
+  - Con pico de madera el bloque desaparece y `/clear ... ruby` → `No items were
+    found`: el tag `needs_stone_tool` exige pico de piedra o mejor.
+  - Con pico de diamante el bloque desaparece y `/clear @s ferroloom_content:ruby` →
+    `Removed 1 item(s) from player ...`: rompe y suelta el rubí, que se recoge.
+  - La caché de contenido muestra `ferroloom_content:ruby_ore` con
+    `minecraft:item_model = ferroloom_content:ruby_ore`,
+    `minecraft:item_name = { translate: block.ferroloom_content.ruby_ore }`, stack 64;
+    las facts del bloque dan `hardness 3.0`, `requires_tool true`,
+    `explosion_resistance 3.0`, sonido de piedra, `block_entity false`,
+    `render_shape MODEL`; `horizon-mod-content-warnings.txt` vacío; catálogo con
+    1660 ítems y 35724 estados (uno más de cada); el cliente salió con código 0 y sin
+    JVM del bridge viva.
+- `<instancia-de-prueba>` actualizado sin abrir el juego: runtime Java y
+  bridge nuevos con `install_dev.py --skip-example`, `ferroloom-content.jar` nuevo en
+  `fabric-mods/`, sincronización ejecutada (`generated ... 1 block(s)`), `horizon-mods.txt`
+  con `mod.ferroloom_content:true` y `README.txt` con el bloque y las pruebas. La
+  versión nativa y los mundos existentes no se tocaron.
+
+### 18.4 Límites actuales de bloques
+
+- Solo bloques simples con clase exactamente `Block` y sin estados propios ni block
+  entity; clases vanilla más ricas (escaleras, losas, puertas, cultivos, etc.) y clases
+  propias se avisan y se omiten por ahora.
+- El template base es `minecraft:stone`; el comportamiento se deriva de propiedades
+  observadas, no de métodos sobrescritos. No hay block entities, menús ni comportamiento
+  propio.
+- La loot table, modelos, blockstate, lang y tags deben venir en el jar del mod (no se
+  inventan drops ni modelos que el mod no declare); el generador solo copia recursos
+  propios y tags compartidos de `minecraft`/`c`.
