@@ -13,7 +13,8 @@ final class Protocol {
     }
 
     void hello(String bridgeVersion, String javaVersion, String fabricLoaderVersion) {
-        emit("{\"type\":\"hello\",\"protocol\":1,\"bridge\":" + Json.quote(bridgeVersion)
+        emit("{\"type\":\"hello\",\"protocol\":" + Bridge.PROTOCOL_VERSION
+                + ",\"bridge\":" + Json.quote(bridgeVersion)
                 + ",\"java\":" + Json.quote(javaVersion)
                 + ",\"fabricLoader\":" + Json.quote(fabricLoaderVersion) + "}");
     }
@@ -59,6 +60,18 @@ final class Protocol {
 
     void ready(int mods) {
         emit("{\"type\":\"ready\",\"mods\":" + mods + "}");
+    }
+
+    void commandResponseOk(long id, String text, boolean truncated) {
+        emit("{\"type\":\"command_response\",\"id\":" + id
+                + ",\"status\":\"ok\",\"text\":" + Json.quote(text)
+                + ",\"truncated\":" + truncated + "}");
+    }
+
+    void commandResponseError(long id, String code, String message) {
+        emit("{\"type\":\"command_response\",\"id\":" + id
+                + ",\"status\":\"error\",\"code\":" + Json.quote(code)
+                + ",\"message\":" + Json.quote(message) + "}");
     }
 
     void error(String code, String message, String modId, String stage, String className) {

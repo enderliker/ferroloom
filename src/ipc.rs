@@ -8,6 +8,171 @@ pub const LOG_PREFIX: &str = "@@FERROLOOM_LOG@@";
 /// Command written to the bridge's stdin to request a clean shutdown.
 pub const SHUTDOWN_COMMAND: &str = "{\"type\":\"shutdown\"}\n";
 
+/// Protocol version that adds command requests and responses.
+pub const PROTOCOL_VERSION: u64 = 2;
+pub const MAX_COMMAND_BYTES: usize = 128;
+pub const MAX_ARGS_BYTES: usize = 1024;
+pub const MAX_ARGS_COUNT: usize = 32;
+pub const MAX_PROTOCOL_LINE_BYTES: usize = 16 * 1024;
+pub const MAX_REPLY_BYTES: usize = 4096;
+pub const MAX_ERROR_BYTES: usize = 512;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandResponse {
+    Ok {
+        id: u64,
+        text: String,
+        truncated: bool,
+    },
+    Error {
+        id: u64,
+        code: String,
+        message: String,
+    },
+}
+
+impl CommandResponse {
+    pub fn id(&self) -> u64 {
+        match self {
+            Self::Ok { id, .. } | Self::Error { id, .. } => *id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestError {
+    InvalidCommand,
+    CommandTooLong { max: usize },
+    ArgsTooLong { max: usize },
+    TooManyArgs { max: usize },
+    ControlCharacter,
+}
+
+impl fmt::Display for RequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCommand => f.write_str(
+                "nombre de comando inválido (palabras en minúsculas separadas por espacios)",
+            ),
+            Self::CommandTooLong { max } => {
+                write!(f, "comando demasiado largo (máx. {max} bytes UTF-8)")
+            }
+            Self::ArgsTooLong { max } => {
+                write!(f, "argumentos demasiado largos (máx. {max} bytes UTF-8)")
+            }
+            Self::TooManyArgs { max } => write!(f, "demasiados argumentos (máx. {max})"),
+            Self::ControlCharacter => {
+                f.write_str("el comando o sus argumentos contienen caracteres de control")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RequestError {}
+
+/// Validates the command path and string arguments before sending them to Java.
+pub fn validate_command_request(command: &str, args: &[String]) -> Result<(), RequestError> {
+    if command.is_empty()
+        || command.len() > MAX_COMMAND_BYTES
+        || command.chars().any(char::is_control)
+        || command.split(' ').any(|word| {
+            word.is_empty()
+                || !word.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || byte == b'_'
+                        || byte == b'-'
+                })
+        })
+    {
+        return Err(if command.len() > MAX_COMMAND_BYTES {
+            RequestError::CommandTooLong {
+                max: MAX_COMMAND_BYTES,
+            }
+        } else {
+            RequestError::InvalidCommand
+        });
+    }
+    if args.len() > MAX_ARGS_COUNT {
+        return Err(RequestError::TooManyArgs {
+            max: MAX_ARGS_COUNT,
+        });
+    }
+    let mut total = 0usize;
+    for arg in args {
+        if arg.chars().any(char::is_control) {
+            return Err(RequestError::ControlCharacter);
+        }
+        total = total.saturating_add(arg.len());
+        if total > MAX_ARGS_BYTES {
+            return Err(RequestError::ArgsTooLong {
+                max: MAX_ARGS_BYTES,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Encodes one `command_request` NDJSON line (without the trailing newline).
+pub fn encode_command_request(id: u64, command: &str, args: &[String]) -> String {
+    let mut out = String::new();
+    out.push_str("{\"type\":\"command_request\",\"id\":");
+    out.push_str(&id.to_string());
+    out.push_str(",\"command\":");
+    push_json_string(&mut out, command);
+    out.push_str(",\"args\":[");
+    for (index, arg) in args.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        push_json_string(&mut out, arg);
+    }
+    out.push_str("]}");
+    out
+}
+
+fn push_json_string(out: &mut String, value: &str) {
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Replaces control characters with spaces, trims, and truncates to `max_bytes` UTF-8
+/// bytes at a character boundary, appending `...` when truncated.
+pub fn normalize_reply_text(text: &str, max_bytes: usize) -> (String, bool) {
+    let replaced: String = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let trimmed = replaced.trim();
+    if trimmed.len() <= max_bytes {
+        return (trimmed.to_owned(), false);
+    }
+    let budget = max_bytes.saturating_sub(3);
+    let mut end = budget.min(trimmed.len());
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + 3);
+    out.push_str(&trimmed[..end]);
+    out.push_str("...");
+    (out, true)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
     Info,
@@ -55,6 +220,7 @@ pub enum Event {
         stage: Option<String>,
         class: Option<String>,
     },
+    CommandResponse(CommandResponse),
     Unknown {
         kind: String,
     },
@@ -117,6 +283,29 @@ pub fn parse_event(line: &str) -> Result<Event, ParseError> {
             stage: optional_string_field(&object, "stage")?,
             class: optional_string_field(&object, "class")?,
         },
+        "command_response" => {
+            let id = number_field(&object, "id")?;
+            if id == 0 {
+                return Err(ParseError::new("field \"id\" must be positive"));
+            }
+            match string_field(&object, "status")?.as_str() {
+                "ok" => Event::CommandResponse(CommandResponse::Ok {
+                    id,
+                    text: string_field(&object, "text")?,
+                    truncated: optional_bool_field(&object, "truncated")?.unwrap_or(false),
+                }),
+                "error" => Event::CommandResponse(CommandResponse::Error {
+                    id,
+                    code: string_field(&object, "code")?,
+                    message: string_field(&object, "message")?,
+                }),
+                other => {
+                    return Err(ParseError::new(format!(
+                        "unknown command_response status {other:?}"
+                    )));
+                }
+            }
+        }
         other => Event::Unknown {
             kind: other.to_owned(),
         },
@@ -177,6 +366,17 @@ fn number_field(object: &BTreeMap<String, Json>, key: &str) -> Result<u64, Parse
             .map_err(|_| ParseError::new(format!("field {key:?} is not an unsigned integer"))),
         Some(_) => Err(ParseError::new(format!("field {key:?} is not a number"))),
         None => Err(ParseError::new(format!("missing field {key:?}"))),
+    }
+}
+
+fn optional_bool_field(
+    object: &BTreeMap<String, Json>,
+    key: &str,
+) -> Result<Option<bool>, ParseError> {
+    match object.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(ParseError::new(format!("field {key:?} is not a boolean"))),
     }
 }
 
@@ -518,6 +718,102 @@ mod tests {
         assert!(parse_event(r#"{"type":"ready"}"#).is_err());
         assert!(parse_event(r#"{"type":"ready","mods":"1"}"#).is_err());
         assert!(parse_event(r#"{"type":"ready","mods":1} trailing"#).is_err());
+    }
+
+    #[test]
+    fn parses_command_responses() {
+        assert_eq!(
+            parse_event(
+                r#"{"type":"command_response","id":42,"status":"ok","text":"Hello, Ender!","truncated":false}"#
+            )
+            .unwrap(),
+            Event::CommandResponse(CommandResponse::Ok {
+                id: 42,
+                text: "Hello, Ender!".to_owned(),
+                truncated: false,
+            })
+        );
+        assert_eq!(
+            parse_event(
+                r#"{"type":"command_response","id":7,"status":"error","code":"HANDLER_FAILED","message":"boom"}"#
+            )
+            .unwrap(),
+            Event::CommandResponse(CommandResponse::Error {
+                id: 7,
+                code: "HANDLER_FAILED".to_owned(),
+                message: "boom".to_owned(),
+            })
+        );
+        assert!(
+            parse_event(r#"{"type":"command_response","id":0,"status":"ok","text":"x"}"#).is_err()
+        );
+        assert!(parse_event(r#"{"type":"command_response","id":1,"status":"ok"}"#).is_err());
+        assert!(
+            parse_event(r#"{"type":"command_response","id":1,"status":"maybe","text":"x"}"#)
+                .is_err()
+        );
+        assert!(
+            parse_event(
+                r#"{"type":"command_response","id":1,"status":"ok","text":"x","truncated":"no"}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn validates_and_encodes_command_requests() {
+        let args = vec!["Ender".to_owned()];
+        validate_command_request("floom hello", &args).unwrap();
+        assert_eq!(
+            encode_command_request(42, "floom hello", &args),
+            r#"{"type":"command_request","id":42,"command":"floom hello","args":["Ender"]}"#
+        );
+        assert_eq!(
+            encode_command_request(1, "floom hello", &["a\"b\\c\n".to_owned()]),
+            r#"{"type":"command_request","id":1,"command":"floom hello","args":["a\"b\\c\n"]}"#
+        );
+
+        assert!(matches!(
+            validate_command_request("floom Hello", &[]),
+            Err(RequestError::InvalidCommand)
+        ));
+        assert!(matches!(
+            validate_command_request("floom  hello", &[]),
+            Err(RequestError::InvalidCommand)
+        ));
+        assert!(matches!(
+            validate_command_request(&"a".repeat(MAX_COMMAND_BYTES + 1), &[]),
+            Err(RequestError::CommandTooLong { .. })
+        ));
+        assert!(matches!(
+            validate_command_request("floom hello", &["x".repeat(MAX_ARGS_BYTES + 1)]),
+            Err(RequestError::ArgsTooLong { .. })
+        ));
+        assert!(matches!(
+            validate_command_request("floom hello", &vec!["".to_owned(); MAX_ARGS_COUNT + 1]),
+            Err(RequestError::TooManyArgs { .. })
+        ));
+        assert!(matches!(
+            validate_command_request("floom hello", &["a\nb".to_owned()]),
+            Err(RequestError::ControlCharacter)
+        ));
+    }
+
+    #[test]
+    fn normalizes_and_truncates_reply_text() {
+        assert_eq!(
+            normalize_reply_text("  a\nb\tc  ", MAX_REPLY_BYTES),
+            ("a b c".to_owned(), false)
+        );
+        let (text, truncated) = normalize_reply_text(&"é".repeat(MAX_REPLY_BYTES), MAX_REPLY_BYTES);
+        assert!(truncated);
+        assert!(text.len() <= MAX_REPLY_BYTES);
+        assert!(text.ends_with("..."));
+        assert!(text.is_char_boundary(text.len()));
+        let (long, truncated) = normalize_reply_text(&"x".repeat(5000), MAX_REPLY_BYTES);
+        assert!(truncated);
+        assert_eq!(long.len(), MAX_REPLY_BYTES);
+        assert_eq!(long, format!("{}...", "x".repeat(MAX_REPLY_BYTES - 3)));
     }
 
     #[test]

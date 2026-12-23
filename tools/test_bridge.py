@@ -150,7 +150,7 @@ def build_fixture(name: str, jar_dir: Path, work_dir: Path) -> Path:
     sources = sorted(str(path) for path in (fixture_dir / "src").rglob("*.java"))
     if not sources:
         raise SystemExit(f"no fixture sources under {fixture_dir}")
-    run([tool("javac"), "-cp", classpath(), "-d", str(classes), *sources])
+    run([tool("javac"), "-cp", classpath(BRIDGE_JAR), "-d", str(classes), *sources])
     shutil.copy2(fixture_dir / "fabric.mod.json", classes / "fabric.mod.json")
     jar_path = jar_dir / f"{name}.jar"
     run([tool("jar"), "--create", "--file", str(jar_path), "-C", str(classes), "."])
@@ -192,7 +192,7 @@ def test_stdout_protocol_only(tmp: Path, fixture_jars: dict[str, Path]) -> None:
 
     events = process.events
     assert events[0]["type"] == "hello"
-    assert events[0]["protocol"] == 1
+    assert events[0]["protocol"] == 2
     assert events[0]["fabricLoader"] == "0.20.1"
 
     discovered = {event["id"]: event for event in events if event["type"] == "mod_discovered"}
@@ -268,11 +268,101 @@ def test_entrypoint_exception_reports_error_without_ok(tmp: Path, fixture_jars: 
     assert "boom from throwing mod" in stderr
 
 
+def send_command(process: BridgeProcess, request_id: int, command: str, args: list[str]) -> None:
+    process.send(json.dumps({"type": "command_request", "id": request_id, "command": command, "args": args}) + "\n")
+
+
+def test_command_responses_and_handler_exception(tmp: Path, fixture_jars: dict[str, Path]) -> None:
+    mods_dir = prepare_mods(tmp, "commands", fixture_jars, fixtures=("commands",))
+    process = BridgeProcess(mods_dir, tmp / "game-commands")
+    try:
+        process.wait_for(lambda event: event.get("type") == "ready")
+        send_command(process, 41, "floom hello", ["Ender"])
+        response = process.wait_for(lambda event: event.get("type") == "command_response" and event.get("id") == 41)
+        assert response["status"] == "ok", response
+        assert response["text"] == "Hello, Ender!", response
+        assert response["truncated"] is False, response
+
+        send_command(process, 42, "floom missing", [])
+        response = process.wait_for(lambda event: event.get("type") == "command_response" and event.get("id") == 42)
+        assert response["status"] == "error", response
+        assert response["code"] == "UNKNOWN_COMMAND", response
+
+        send_command(process, 43, "floom fail", [])
+        response = process.wait_for(lambda event: event.get("type") == "command_response" and event.get("id") == 43)
+        assert response["status"] == "error", response
+        assert response["code"] == "HANDLER_FAILED", response
+        assert "boom from handler" in response["message"], response
+
+        send_command(process, 44, "floom hello", ["Ada"])
+        response = process.wait_for(lambda event: event.get("type") == "command_response" and event.get("id") == 44)
+        assert response["status"] == "ok" and response["text"] == "Hello, Ada!", response
+        assert not any(event.get("type") == "error" for event in process.events), process.events
+
+        process.send('{"type":"shutdown"}\n')
+        code, stderr = process.finish()
+    finally:
+        process.abort()
+
+    assert code == 0, f"expected exit 0, got {code}; stderr:\n{stderr}"
+    assert "boom from handler" in stderr
+
+
+def test_command_limits_and_busy(tmp: Path, fixture_jars: dict[str, Path]) -> None:
+    mods_dir = prepare_mods(tmp, "limits", fixture_jars, fixtures=("commands",))
+    process = BridgeProcess(mods_dir, tmp / "game-limits")
+    try:
+        process.wait_for(lambda event: event.get("type") == "ready")
+
+        send_command(process, 50, "floom hello", ["x" * 1025])
+        response = process.wait_for(lambda event: event.get("type") == "command_response" and event.get("id") == 50)
+        assert response["status"] == "error" and response["code"] == "BAD_REQUEST", response
+
+        send_command(process, 51, "floom empty", [])
+        response = process.wait_for(lambda event: event.get("type") == "command_response" and event.get("id") == 51)
+        assert response["status"] == "error" and response["code"] == "EMPTY_REPLY", response
+
+        send_command(process, 52, "floom long", [])
+        response = process.wait_for(lambda event: event.get("type") == "command_response" and event.get("id") == 52)
+        assert response["status"] == "ok", response
+        assert response["truncated"] is True, response
+        assert len(response["text"].encode("utf-8")) == 4096, len(response["text"].encode("utf-8"))
+        assert response["text"].endswith("..."), response
+
+        send_command(process, 53, "floom Hello", [])
+        response = process.wait_for(lambda event: event.get("type") == "command_response" and event.get("id") == 53)
+        assert response["status"] == "error" and response["code"] == "BAD_REQUEST", response
+
+        # 2 pool threads + 16 queued requests are accepted; the rest must answer BUSY.
+        for request_id in range(60, 80):
+            send_command(process, request_id, "floom sleep", [])
+        busy_ids = []
+        deadline = time.monotonic() + 10.0
+        while len(busy_ids) < 2 and time.monotonic() < deadline:
+            event = process.wait_for(
+                lambda item: item.get("type") == "command_response" and item.get("id") in range(60, 80),
+                timeout=10.0,
+            )
+            if event.get("status") == "error" and event.get("code") == "BUSY":
+                busy_ids.append(event["id"])
+        assert busy_ids, "expected BUSY response when pool and queue are full"
+        assert all(event.get("code") in ("BUSY", "HANDLER_FAILED") for event in process.events if event.get("type") == "command_response" and event.get("id") in range(60, 80))
+
+        process.send('{"type":"shutdown"}\n')
+        code, stderr = process.finish(timeout=5.0)
+    finally:
+        process.abort()
+
+    assert code == 0, f"expected exit 0, got {code}; stderr:\n{stderr}"
+
+
 TEST_FUNCTIONS = [
     test_stdout_protocol_only,
     test_shutdown_exits_with_lingering_thread,
     test_stdin_eof_exits_with_lingering_thread,
     test_entrypoint_exception_reports_error_without_ok,
+    test_command_responses_and_handler_exception,
+    test_command_limits_and_busy,
 ]
 
 
@@ -285,7 +375,7 @@ def main() -> None:
         jar_dir.mkdir()
         fixture_jars = {
             name: build_fixture(name, jar_dir, tmp)
-            for name in ("noisy", "lingering", "throwing")
+            for name in ("noisy", "lingering", "throwing", "commands")
         }
         for test in TEST_FUNCTIONS:
             print(f"=== {test.__name__}")

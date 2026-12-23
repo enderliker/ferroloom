@@ -1,6 +1,6 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 propuesta (pendiente de aprobación)**: comando Horizon → mod Java → chat, con ampliación de protocolo y API Java mínima (sección 13); no implementada. No se ha implementado la carga de clases de Minecraft ni integrado Log Cleaner en el flujo normal de instalación; pendiente decidir el comportamiento de su configuración.
+> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). No se ha implementado la carga de clases de Minecraft ni integrado Log Cleaner en el flujo normal de instalación; pendiente decidir el comportamiento de su configuración.
 
 ## 1. Objetivo
 
@@ -267,10 +267,19 @@ Detalles de comportamiento fijados para la Tarea 4:
 - [x] Log Cleaner 1.0.0 ejecutado **dentro del cliente Horizon headless** (mod nativo + bridge reales) en una instancia temporal con logs falsos, `cwd` externo centinela, ficheros protegidos y centinelas fuera de la instancia; solo borró los 3 ficheros/symlink esperados dentro de `<instance>/logs` y reescribió `<instance>/config/logcleaner.json` (detalle en la sección 12).
 - [x] `.hmod`/instalación nativa actualizada con el cambio (`native-c666da0-57ba90fd5611`), sin cambiar el pin de Horizon. El jar de Log Cleaner se copió a mano en la instancia temporal desde `build/mods/`; no se versiona ni se integró aún en `tools/install_dev.py`.
 
+### Tarea 7 (completada — comando Horizon → mod Java → chat)
+
+- [x] Comprobado en el SDK fijado y en `horizon/` cómo se registran/ejecutan comandos nativos (`register_commands`, `run_mod_command`, `detach_reply`/`reply_later`, `server_tick`) y cuándo se llama a `register_commands`: al construir el árbol de comandos del servidor (apertura de mundo, `/reload`, data packs o `refresh_commands`), **independientemente** de que el bridge Java esté listo. Por eso el comando registrado es genérico: `floom <name:word>` y `floom <name:word> <args:text>`.
+- [x] Protocolo NDJSON v2: `hello.protocol = 2`, `command_request` (`id`, `command`, `args`) y `command_response` (`ok`/`error`, truncado, códigos `BAD_REQUEST`, `NOT_READY`, `UNKNOWN_COMMAND`, `BUSY`, `HANDLER_FAILED`, `EMPTY_REPLY`), con límites de 16 KiB por línea, 1024 bytes de argumentos, 4096 bytes de respuesta y 512 bytes de error.
+- [x] Supervisor Rust no bloqueante: cola de salida acotada con hilo escritor, peticiones pendientes por id monotónico (nunca reutilizado entre mundos), timeout de 5 s, entrega acotada por tick con `reply_later`, descarte de respuestas tardías/después de cerrar el mundo, y fallo inmediato "no disponible" si Java no está listo o está caído. Un handler colgado puede ocupar un hilo del pool Java tras vencer el timeout; con pool/cola llenos responde "ocupado" sin bloquear.
+- [x] API Java mínima `dev.ferroloom.api` (`FerroLoomCommands.register`, `CommandHandler`, `CommandRequest`) en el jar del bridge, pool de 2 hilos daemon con cola de 16, captura de `Throwable` como `HANDLER_FAILED` y apagado sin esperar handlers.
+- [x] Mod de ejemplo registra `"floom hello"` y responde `Hello, <argumento>!`; fixture de pruebas `tests/fixtures/commands` cubre éxito, excepción, vacío, largo, desconocido y `sleep`.
+- [x] Pruebas: `cargo test --offline` **28 tests pasan** (timeout, caída de JVM, excepción/errores, límites, cierre de mundo/ids, recorrido completo con el bridge y el mod de ejemplo reales); `python3 tools/test_bridge.py` **6 tests pasan** (incluye excepción, límites y `BUSY`); `cargo fmt -- --check` y `cargo clippy --offline --all-targets -- -D warnings` limpios. Se serializó en tests la creación de scripts/spawn para evitar el flake `ETXTBSY`.
+- [x] Verificación en juego en instancia temporal (`/tmp/ferroloom/ferroloom-t7/run2`, `native-c666da0-ac96495c9808`, protocolo v2): `/floom hello Ender` ejecutado con el command harness de Horizon (`results: [[true,1]]`) y respuesta visible en `player/logs/latest.log`: `[CHAT] Hello, Ender!`; sin procesos Java vivos al terminar (detalle en §13.8).
+
 Trabajo restante fuera del primer hito:
 
 - Integrar Log Cleaner en el flujo normal de instalación y decidir si se acepta que reescriba `config/logcleaner.json` en cada arranque y que el jar 1.0.0 ignore `daysOld`/`silent`.
-- Tarea 7 (propuesta en la sección 13, **pendiente de aprobación y sin implementar**): comando escrito en Horizon que llegue a un mod Java propio y devuelva la respuesta al chat.
 - Cierre limpio real del cliente (GUI/headless) y prueba en juego de Java/bridge ausentes y JVM que falla (hoy cubiertos por tests Rust).
 - Entrypoints `client`/`server`, aviso explícito si un mod declara Mixin y soporte de más APIs de Fabric.
 - Clases de Minecraft, Fabric API real y remapeo de mods; servidor dedicado; sandbox de seguridad.
@@ -445,7 +454,7 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 5. **Tarea 4 (completada)**: `feat: supervise JVM bridge asynchronously from native mod` — mod nativo Rust, hilos de lectura concurrentes, buffer y hooks `console_log`, apagado con timeout y pruebas; verificado en `latest.log`.
 6. **Tarea 5 (completada)**: `docs: add README and close first milestone` — README desde cero, verificación en clon limpio, corrección del test `ETXTBSY` y limitaciones actualizadas.
 7. **Tarea 6 (completada)**: `fix: pin bridge JVM cwd and verify Log Cleaner in game` — `current_dir` al `instance_dir`, test Rust y verificación de Log Cleaner dentro del juego en instancia temporal.
-8. **Tarea 7 (propuesta, pendiente de aprobación)**: `docs: propose Horizon command bridge protocol and Java API` — diseño del comando Horizon → mod Java → chat en la sección 13, sin implementación todavía.
+8. **Tarea 7 (completada)**: `feat: add Horizon command bridge and Java command API` — protocolo v2, API Java mínima, comando `/floom <nombre> [argumentos]`, pruebas y verificación de `/floom hello Ender` en instancia temporal (sección 13).
 
 ## 8. Riesgos, decisiones y limitaciones actuales
 
@@ -458,6 +467,7 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 - **Jars de terceros**: no se versionan; se descargan con versiones y SHA-256 fijados. Los mods Fabric y el bridge no viajan dentro del `.hmod`.
 - **Supervisor Rust (Tarea 4)**: `Hooks::register` lanza el hilo supervisor y retorna de inmediato; stdout/stderr se leen en hilos separados; logs van a un buffer acotado y se vuelcan con `console_log` desde `server_starting`/`server_started`/`server_tick`/`server_stopping`; los errores van también a stderr al instante. Java o bridge ausentes y JVM que falla no tumban el juego; si la JVM ignora `shutdown` durante 5 s se mata con `child.kill()` + `wait()`. `Drop` pide apagado y espera acotadamente.
 - **cwd de la JVM y Log Cleaner (Tarea 6)**: la JVM se lanza con `current_dir = instance_dir`, así que rutas relativas como `logs` de Log Cleaner apuntan a la instancia y no al cwd heredado de Horizon. Verificado con un test Rust y dentro del cliente headless con un `cwd` externo centinela; Log Cleaner borró solo los ficheros/symlink coincidentes y viejos de `<instance>/logs` y reescribió `<instance>/config/logcleaner.json`, sin tocar centinelas ni rutas externas.
+- **Comandos hacia Java (Tarea 7)**: protocolo v2 y API `dev.ferroloom.api` en el jar del bridge; el hilo del servidor solo encola/entrega por lotes en `server_tick`, con timeout de 5 s, ids monotónicos no reutilizados entre mundos, límites de tamaño y cola acotada. Si Java no está `ready`/está caído el comando responde "no disponible"; si el pool/cola Java está lleno responde "ocupado"; una respuesta tardía o de un mundo cerrado se descarta. Un handler lento puede ocupar un hilo del pool Java aunque el timeout ya haya respondido al jugador; el shutdown no espera a los handlers (hilos daemon + `System.exit`).
 - **Empaquetado nativo (resuelto en clon limpio)**: en un clon limpio `cargo horizon-mod check/build` y `horizon-launcher native-build .` funcionan directamente sobre la raíz (verificado en Tarea 5). En el workspace de desarrollo, los checkouts de referencia ignorados en la raíz (`horizon/`, `horizon-mod-template/`, `fabric-loader/`, `fabric-api/`) hacen fallar el empaquetador si se ejecuta allí; para ese caso hay que usar una copia plana de staging o sacar los checkouts de la raíz.
 - **Limitaciones actuales del primer hito**:
   - Solo se invoca el entrypoint `main` (`ModInitializer`); no se ejecutan entrypoints `client`/`server` ni Mixin. Un mod que declare `mixins` no los verá aplicados y el bridge todavía no emite un aviso específico por ello.
@@ -998,14 +1008,41 @@ Limitaciones de esta verificación: Log Cleaner no está aún integrado en
 sigue saliendo con código 1 por el timeout conocido; la limpieza real de Log Cleaner,
 la apertura del mundo y el volcado a `latest.log` sí quedaron verificados.
 
-## 13. Propuesta Tarea 7: comando Horizon → mod Java → chat
+## 13. Tarea 7: comando Horizon → mod Java → chat (aprobada e implementada)
 
-Fecha: 2026-12-23. **Propuesta pendiente de aprobación; no se ha implementado nada de
-esta sección.** Objetivo del primer corte: `/floom hello Ender` escrito en el chat del
-servidor integrado llega a un mod Fabric propio en la JVM del bridge y su respuesta se
-muestra al jugador por chat, sin Mixin, Fabric API ni clases de Minecraft. El mod de
-ejemplo de la Tarea 3 se mantiene para la prueba de logs; el comando vivirá en un mod
-Java de ejemplo nuevo (o en un entrypoint nuevo del ejemplo, a decidir al implementar).
+Fecha: 2026-12-23. Sección 13 aprobada con los ajustes de §13.0 e implementada. Objetivo
+del primer corte: `/floom hello Ender` escrito en el chat del servidor integrado llega
+a un mod Fabric propio en la JVM del bridge y su respuesta se muestra al jugador por
+chat, sin Mixin, Fabric API ni clases de Minecraft. El mod de ejemplo de la Tarea 3
+registra ahora el handler `floom hello`; no se añadió un jar de Minecraft ni de Fabric
+API.
+
+### 13.0 Ajustes aprobados e implementados
+
+1. **Java no listo o caído**: si el bridge no está `Ready` (aún sin `ready`, `Failed` o
+   `Stopped`), `run_mod_command` responde inmediatamente `failure("[FerroLoom] no
+   disponible")` antes de hacer `detach_reply` o tocar Java. Si el `hello` declara un
+   protocolo distinto de 2, también responde no disponible (bridge incompatible).
+2. **Ids y respuestas tardías**: `BridgeRuntime` conserva `next_id` durante toda la vida
+   del proceso de Horizon; `begin_server_session`/`end_server_session` limpian
+   pendientes y entregas pero **no** reinician `next_id`. Una respuesta cuyo `id` ya no
+   está pendiente (vencida, descartada o de otro mundo) se registra como log y se
+   ignora.
+3. **Handler colgado y pool lleno**: el timeout Rust de 5 s responde al jugador y retira
+   el pendiente, pero el hilo Java que ejecuta un handler colgado puede seguir ocupado.
+   El bridge usa 2 hilos daemon y cola de 16; con el pool y la cola llenos rechaza con
+   `BUSY` sin bloquear, que Rust entrega como `[FerroLoom] ocupado: ...`. Rust también
+   limita a 32 peticiones en vuelo y responde `[FerroLoom] ocupado: demasiadas
+   peticiones en curso` antes de llamar a Java. El apagado de Java no espera handlers
+   (`System.exit` con hilos daemon).
+4. **`register_commands` y comando genérico**: comprobado en el SDK/Horizon que
+   `register_commands` se ejecuta cuando el servidor construye su árbol de comandos
+   (`build_native_commands`: apertura de mundo, `/reload`, data packs o
+   `refresh_commands`), en un momento independiente del arranque asíncrono de la JVM y
+   por tanto puede ocurrir antes de que Java envíe `hello`/`ready` o después de una
+   caída. Por eso se registran usages genéricos `floom <name:word>` y
+   `floom <name:word> <args:text>`; el handler Java se resuelve en tiempo de ejecución y
+   la disponibilidad se comprueba en `run_mod_command`.
 
 ### 13.1 Lo que ofrece el SDK fijado (`c666da0`)
 
@@ -1013,10 +1050,13 @@ Comprobado en `.horizon/sdk/api/` y `horizon/` (sin ejecutar mods nuevos):
 
 - **Registro de comandos**: hook de servidor
   `Hooks::register_commands(&self, host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>)`;
-  se empuja `Command::new("floom hello <text:text>")` en `event.commands`. Se llama al
-  abrir mundo, en `/reload` y tras `refresh_commands`; hay que empujar los comandos en
-  cada llamada. `text` es el resto de la línea (argumento voraz, último de la usage);
-  las literales son `floom hello`.
+  se empujan `Command::new("floom <name:word>")` y
+  `Command::new("floom <name:word> <args:text>")` en `event.commands`. Se llama al
+  construir el árbol del servidor (abrir mundo, `/reload`, cambio de data packs o
+  `refresh_commands`), sin relación con el estado del bridge Java; hay que empujar los
+  comandos en cada llamada. `word` es el nombre libre y `text` el resto de la línea
+  (argumento voraz, último de la usage); `literals` es solo `["floom"]` y los valores
+  llegan como argumentos `name` y opcional `args`.
 - **Ejecución**: hook de servidor
   `Hooks::run_mod_command(&self, host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>) -> Flow`.
   `event.command` es un `CommandInvocation` ya parseado (`literals`, `arguments`,
@@ -1056,24 +1096,31 @@ Comprobado en `.horizon/sdk/api/` y `horizon/` (sin ejecutar mods nuevos):
 
 ### 13.2 Comando y flujo mínimo
 
-Uso registrado en Rust:
+Usos registrados en Rust (genéricos, independientes de Java):
 
 ```text
-floom hello <text:text>
+floom <name:word>
+floom <name:word> <args:text>
 ```
 
 - Nivel 0 (cualquier jugador), lado servidor. Solo se aceptan fuentes
   `CommandSource::Player` en este primer corte; consola, bloques, minecarts y
-  funciones reciben un `failure` inmediato ("solo para jugadores") sin llamar a Java.
-- En `run_mod_command` se comprueba que el bridge esté `Ready`, que haya hueco y que el
-  argumento cumpla los límites; si no, se responde con `host.commands().failure(...)`
+  funciones reciben un `failure` inmediato ("solo disponible para jugadores") sin
+  llamar a Java.
+- El path que se envía a Java es `floom <name>`; `args` contiene el texto de `args`
+  (vacío si se usó el primer usage). Ejemplo: `/floom hello Ender` →
+  `command:"floom hello"`, `args:["Ender"]`. Un `name` que no cumpla las reglas del
+  path (minúsculas, sin caracteres de control) recibe error local.
+- En `run_mod_command` se comprueba que el bridge esté `Ready`, que haya hueco y que la
+  petición cumpla los límites; si no, se responde con `host.commands().failure(...)`
   inmediatamente (sin `detach_reply` ni petición) y se devuelve `Flow::Cancel`.
 - Si se acepta: se llama a `detach_reply()` (si devuelve `None`, `failure` inmediato),
   se reserva un `id` monotónico `u64`, se guarda
-  `id -> { handle, nombre/UUID del jugador, deadline }` en el estado compartido, se
+  `id -> { handle, deadline, sesión }` en el estado compartido, se
   encola `{id, command:"floom hello", args:["Ender"]}` en la cola acotada de salida y
   se devuelve `Flow::Cancel` **inmediatamente**. No se escribe al pipe ni se espera a
-  Java en el hilo del servidor.
+  Java en el hilo del servidor. El writer envía los bytes desde un hilo
+  `ferroloom-writer`; la respuesta se entrega en `server_tick` con `reply_later`.
 - Un hilo escritor del supervisor (fuera del hilo del servidor) escribe la línea NDJSON
   a stdin de la JVM. El hilo lector de stdout sigue leyendo eventos; al recibir
   `command_response` busca el `id`, retira el pendiente y encola la entrega.
@@ -1129,12 +1176,14 @@ rechaza peticiones antes de `ready` o con protocolo incorrecto con respuesta de 
   procede al apagado/estado `Failed` existente); un error de una petición concreta no
   debe tumbar el bridge ni cambiar `ready`.
 
-### 13.4 API Java mínima
+### 13.4 API Java mínima (implementada)
 
-Clases nuevas en el jar del bridge (`dev.ferroloom.api`, visibles para los mods porque
-el `ModClassLoader` del bridge tiene como padre el classloader que carga el bridge; no
-se añade otro jar ni dependencias). Solo JDK estándar; sin Minecraft, sin Fabric API,
-sin Mixin.
+Clases nuevas en el jar del bridge (`dev.ferroloom.api` y el registro interno
+`dev.ferroloom.api.internal.Registry`, visibles para los mods porque el
+`ModClassLoader` del bridge tiene como padre el classloader que carga el bridge; no se
+añade otro jar ni dependencias). Solo JDK estándar y Gson ya presente en `runtime/`;
+sin Minecraft, sin Fabric API, sin Mixin. `tools/build_example_mod.py` compila el mod de
+ejemplo incluyendo el jar del bridge en el classpath.
 
 ```java
 package dev.ferroloom.api;
@@ -1157,10 +1206,9 @@ public final class FerroLoomCommands {
 }
 ```
 
-- El mod Fabric de ejemplo implementa `ModInitializer.onInitialize()` y registra, por
-  ejemplo:
+- El mod Fabric de ejemplo implementa `ModInitializer.onInitialize()` y registra:
   `FerroLoomCommands.register("floom hello", req -> "Hello, " + req.arguments().get(0) + "!");`
-  No necesita clases de Minecraft ni Fabric API.
+  (con `"Hello!"` si no hay argumento). No necesita clases de Minecraft ni Fabric API.
 - `register` valida la ruta (`palabras` literales en minúsculas, sin `/`, longitud
   acotada), rechaza duplicados y rechaza llamadas posteriores a `ready` con
   `IllegalStateException`/`IllegalArgumentException` claras. El registro se congela al
@@ -1197,11 +1245,16 @@ public final class FerroLoomCommands {
 
 ### 13.6 Fallos, jugador ausente y cierre de mundo
 
+- **Java no listo o caído antes del comando**: `run_mod_command` responde enseguida
+  `failure("[FerroLoom] no disponible")` sin `detach_reply` ni petición.
 - **Java no responde** (handler colgado, pipe vivo): a los 5 s `server_tick` retira el
   pendiente y envía al jugador `Text::literal("[FerroLoom] El mod Java no respondió a
   tiempo")` mediante `reply_later`. Si el jugador ya salió, `reply_later` devuelve
   `SourceGone` y solo se registra. La respuesta que llegue más tarde tiene un `id` ya
-  retirado y se ignora.
+  retirado y se ignora. El hilo del handler puede seguir ocupado en Java; con el pool
+  (2) y la cola (16) llenos, las peticiones siguientes reciben `BUSY` sin bloquear y el
+  jugador ve `[FerroLoom] ocupado: ...`; 32 peticiones en vuelo en Rust se rechazan
+  localmente con "ocupado".
 - **Java se cae o se cierra**: el supervisor ya detecta salida/EOF, marca el bridge
   `Failed` y registra el error existente. Además marca fallidas todas las peticiones
   pendientes con un motivo de cierre; `server_tick` intenta avisar a cada jugador
@@ -1226,25 +1279,93 @@ public final class FerroLoomCommands {
   se reintenta con otro handle ni se escribe en el chat de otro jugador; se registra y
   se continúa.
 
-### 13.7 Piezas a implementar cuando se apruebe (sin empezar)
+### 13.7 Piezas implementadas y pruebas
 
-1. `src/ipc.rs`: `protocol` 2, eventos `command_response`, `CommandRequest` serializado
-   y pruebas de parseo/límites/errores.
-2. `src/bridge.rs`: canal acotado de peticiones y hilo escritor, mapa de pendientes por
-   `id` (handle, jugador, deadline), cola de entregas/errores terminados, invalidación
-   al salir la JVM, lectura acotada de líneas y tests con JVM falsa (respuesta normal,
-   respuesta tardía, excepción/timeout, caída de JVM, cola llena, shutdown no
-   bloqueado).
-3. `src/lib.rs`: `register_commands` (`floom hello <text:text>`), `run_mod_command`
-   no bloqueante, drenado acotado y timeouts en `server_tick`, limpieza en
-   `server_stopping`/`server_stopped`, reset de sesión en `server_starting`.
-4. Bridge Java: parser estricto de stdin con límites, registro de handlers, pool fijo
-   con cola acotada, `Protocol.commandResponse`, captura de `Throwable` y apagado sin
-   esperar handlers.
-5. API `dev.ferroloom.api` en el jar del bridge y mod Fabric de ejemplo que registre
-   `floom hello`.
-6. Pruebas: `tools/test_bridge.py` (comando feliz, desconocido, excepción, `BUSY`,
-   shutdown/EOF con handler colgado, límites), `cargo test` (protocolo, pendientes,
-   timeout, cierre de sesión, JVM caída) y prueba en juego/headless de
-   `/floom hello Ender` con su respuesta visible en el chat, documentando la
-   verificación real. No se declara nada de esto como funcionando hasta ejecutarlo.
+1. `src/ipc.rs`: `PROTOCOL_VERSION = 2`, `CommandResponse` (`ok`/`error`, `truncated`),
+   `validate_command_request`, `encode_command_request`, `normalize_reply_text`, límites
+   y tests de parseo/codificación/truncado.
+2. `src/bridge.rs`: `OutboundState` + hilo `ferroloom-writer`, `CommandState` con
+   `next_id` monotónico, sesión, pendientes y entregas; `submit_command` (sin E/S en el
+   hilo llamante), `handle_command_response`, `drain_command_work` (timeouts + lote de
+   entregas), `fail_pending_commands`; lector de líneas acotado a 16 KiB; tests de
+   timeout/respuesta tardía, caída de JVM, mapeo de errores/truncado, cierre de mundo e
+   ids no reutilizados, y línea de protocolo demasiado larga.
+3. `src/lib.rs`: `register_commands` con `floom <name:word>` y
+   `floom <name:word> <args:text>`; `run_mod_command` no bloqueante con comprobación de
+   disponibilidad/validación y `detach_reply`; `server_tick` entrega hasta 32 respuestas
+   por tick con `reply_later`; `server_starting`/`server_stopping`/`server_stopped`
+   abren/cierran la sesión.
+4. Bridge Java: `Bridge.PROTOCOL_VERSION = 2`, `Protocol.commandResponseOk/Error`,
+   parser de stdin con Gson y límites, línea acotada, `Registry` congelado antes de
+   `ready`, pool fijo de 2 hilos daemon + cola de 16, captura de `Throwable` con stack
+   a stderr y `HANDLER_FAILED`; `System.exit` no espera handlers.
+5. API `dev.ferroloom.api` (`FerroLoomCommands`, `CommandHandler`, `CommandRequest`) e
+   implementación interna `Registry`; `examples/fabric-mod` registra `"floom hello"` y
+   responde `Hello, <args[0]>!`; `tools/build_example_mod.py` y los fixtures compilan
+   contra el jar del bridge.
+6. Fixture `tests/fixtures/commands` y pruebas:
+   - `python3 tools/test_bridge.py`: **6 tests pasan**; los dos nuevos cubren respuesta
+     correcta, comando desconocido, excepción del handler (`HANDLER_FAILED` sin tumbar el
+     bridge), argumentos >1024 bytes/`BAD_REQUEST`, respuesta vacía/`EMPTY_REPLY`,
+     truncado a 4096 bytes, path inválido y `BUSY` con 20 peticiones `floom sleep`
+     (2 en pool + 16 en cola, las demás `BUSY`; shutdown sale con handlers colgados).
+   - `cargo test --offline`: **28 tests pasan**; nuevos: parseo de respuestas, límites y
+     normalización (`ipc`), timeout + respuesta tardía ignorada, caída de JVM con aviso
+     pendiente, mapeo de `HANDLER_FAILED`/`BUSY`/truncado, cierre de mundo + ids no
+     reutilizados, línea de protocolo >límite, y recorrido completo con el bridge y el
+     mod de ejemplo reales (`floom hello` → `Hello, Ender!`).
+   - `cargo fmt -- --check` y `cargo clippy --offline --all-targets -- -D warnings`
+     limpios. Los helpers de test toman un mutex común (`test_support`) al crear scripts
+     ejecutables y lanzar procesos para evitar el flake `ETXTBSY`.
+
+### 13.8 Verificación en juego (instancia temporal)
+
+Ejecutada el 2026-12-23 en `/tmp/ferroloom/ferroloom-t7/run2`, con la JVM y directorios
+`HORIZON_HOME`/`XDG_*` temporales, sin tocar las carpetas reales de juego. Se compiló
+el mod nativo con la Tarea 7 (`horizon-launcher native-build` en el launcher home
+temporal → `native-c666da0-ac96495c9808`), se instaló el bridge/ejemplo con
+`tools/install_dev.py` y se ejecutó el cliente Horizon headless con el command harness
+de Horizon:
+
+```sh
+# command-script.jsonl
+{"op":"tick","n":20,"pace_ms":25,"record":false}
+{"op":"cmd","cmd":"/floom hello Ender"}
+{"op":"tick","n":40,"pace_ms":50,"record":true}
+```
+
+```sh
+HORIZON_HOME=... HORIZON_NO_AUDIO=1 XDG_*=... \
+HORIZON_COMMAND_SCRIPT=.../command-script.jsonl \
+HORIZON_COMMAND_OUTPUT=.../command-output2.jsonl \
+HORIZON_COMMAND_SIMULATION_DISTANCE=2 HORIZON_API_DISCOVERY=http://127.0.0.1:9/ \
+  "$VERSION_DIR/horizon-client" --resources /tmp/ferroloom/ferroloom-t6/resources \
+  --home ... --game-dir .../run2/game --player-dir .../run2/player \
+  --headless --world T7Command --seed 1 --radius 2 --timeout-seconds 40
+```
+
+Resultado observado (exit 0):
+
+- `command-output2.jsonl`:
+  `{"cmd":"/floom hello Ender","messages":[],"results":[[true,1]]}` (el comando se
+  ejecutó correctamente; el harness no capturó el mensaje diferido en su `messages`,
+  pero el chat sí llegó al cliente).
+- `player/logs/latest.log`:
+  ```text
+  [Server thread/INFO]: [ferroloom] bridge hello: protocol=2 bridge=0.1.0 java=25.0.5.1 fabricLoader=0.20.1
+  ...
+  [Server thread/INFO]: [ferroloom] bridge ready (mods=1)
+  [Server thread/INFO]: [ferroloom] ferroloom-example: Handling floom hello request 1 for 'Ender'
+  [Render thread/INFO]: [CHAT] Hello, Ender!
+  ```
+- El comando se ejecutó con el bridge ya `ready` en esta ejecución, pero
+  `register_commands` se registra de forma independiente del estado de Java
+  (`build_native_commands`); `run_mod_command` atendió `/floom hello Ender` y
+  `server_tick` entregó la respuesta con `reply_later`.
+- Sin `Mixin`/Fabric API/clases de Minecraft; no quedó ningún proceso
+  `dev.ferroloom.bridge.Main` vivo al terminar.
+
+Nota de la prueba: el primer intento con `--test-terrain` y el command harness quedó
+esperando en `Selecting global world spawn...` más de dos minutos; se detuvo y la
+verificación válida se hizo sin `--test-terrain` con `--seed 1 --radius 2` (mundo nuevo
+`T7Command`). El cierre de esta ejecución fue limpio (exit 0).

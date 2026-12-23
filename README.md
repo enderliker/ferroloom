@@ -10,9 +10,10 @@ Este repositorio contiene el **primer hito**:
 
 - Mod nativo Horizon `ferroloom` (`horizon-mod.toml`, `src/`), con `id = "ferroloom"` y
   `side = "both"`.
-- Bridge Java (`bridge/`) con protocolo NDJSON por stdout, logs por stderr y cierre por
-  `shutdown`/EOF.
-- Mod Fabric de ejemplo (`examples/fabric-mod/`).
+- Bridge Java (`bridge/`) con protocolo NDJSON v2 por stdout, logs por stderr y cierre
+  por `shutdown`/EOF; API Java mínima `dev.ferroloom.api` para comandos.
+- Mod Fabric de ejemplo (`examples/fabric-mod/`) que registra el comando `/floom hello
+  <nombre>` y responde en el chat (`/floom hello Ender` → `Hello, Ender!`).
 - Scripts de descarga/compilación/pruebas/instalación en `tools/` y tests en Rust/Java.
 
 Detalle de arquitectura, decisiones y verificaciones: [`PLAN.md`](PLAN.md) y
@@ -106,11 +107,12 @@ cargo horizon-mod check target/horizon-mod/ferroloom.hmod
 
 Resultados esperados:
 
-- `tools/test_bridge.py`: `All 4 bridge tests passed.`
-- `cargo test`: 18 tests pasan. El test de integración
-  `full_flow_with_example_mod_logs_and_shuts_down_cleanly` lanza la JVM real y necesita
-  los artefactos de los pasos 2–3 (`runtime/`, `build/bridge/ferroloom-bridge.jar`,
-  `examples/fabric-mod/build/ferroloom-example.jar`), por eso se ejecuta después de
+- `tools/test_bridge.py`: `All 6 bridge tests passed.`
+- `cargo test`: 28 tests pasan. Los tests de integración
+  `full_flow_with_example_mod_logs_and_shuts_down_cleanly` y
+  `full_flow_command_round_trip_with_example_mod` lanzan la JVM real y necesitan los
+  artefactos de los pasos 2–3 (`runtime/`, `build/bridge/ferroloom-bridge.jar`,
+  `examples/fabric-mod/build/ferroloom-example.jar`), por eso se ejecutan después de
   compilarlos.
 - `cargo horizon-mod build`: `Built ./target/horizon-mod/ferroloom.hmod`.
 - `cargo horizon-mod check target/horizon-mod/ferroloom.hmod`: reporta
@@ -171,6 +173,13 @@ comandos de Cargo.
 
    Para crear un mundo nuevo directamente: `horizon-launcher play --instance
    <instancia> --world <nombre-nuevo>`.
+
+   En el mundo, `/floom hello Ender` llega al mod Java de ejemplo y su respuesta
+   `Hello, Ender!` aparece en el chat. El registro de comandos es genérico
+   (`floom <nombre> [argumentos]`); los handlers Java se registran desde
+   `onInitialize()` con `FerroLoomCommands.register(...)`. Si Java aún no está listo o
+   está caído, el comando responde `[FerroLoom] no disponible`; con el pool Java lleno
+   responde `[FerroLoom] ocupado`.
 
 ## Verificación headless (opcional, para CI o pruebas sin ventana)
 

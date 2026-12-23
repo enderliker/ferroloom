@@ -1,25 +1,83 @@
 //! JVM bridge supervisor: process lifecycle, concurrent pipe readers, bounded logs,
 //! protocol event handling and shutdown with a timeout.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use mod_api::CommandReplyHandle;
+
 use crate::config::Config;
-use crate::ipc::{self, Event, LogLevel};
+use crate::ipc::{self, CommandResponse, Event, LogLevel};
 
 pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+pub const MAX_IN_FLIGHT_COMMANDS: usize = 32;
+pub const MAX_COMMAND_DELIVERIES_PER_TICK: usize = 32;
+const COMMAND_DELIVERIES_MAX: usize = 64;
+const OUTBOUND_MAX_LINES: usize = 64;
 const BUFFER_MAX_LINES: usize = 1024;
 const BUFFER_MAX_BYTES: usize = 256 * 1024;
 const SINGLE_LINE_MAX_BYTES: usize = 4096;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandDelivery {
+    pub handle: CommandReplyHandle,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandSubmitError {
+    Unavailable,
+    UnsupportedProtocol,
+    NoSession,
+    Busy,
+}
+
+impl CommandSubmitError {
+    pub fn user_message(self) -> &'static str {
+        match self {
+            Self::Unavailable | Self::NoSession => "[FerroLoom] no disponible",
+            Self::UnsupportedProtocol => "[FerroLoom] no disponible (bridge incompatible)",
+            Self::Busy => "[FerroLoom] ocupado: demasiadas peticiones en curso",
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PendingRequest {
+    handle: CommandReplyHandle,
+    deadline: Instant,
+    session: u64,
+}
+
+struct CommandState {
+    next_id: u64,
+    session: u64,
+    session_open: bool,
+    pending: HashMap<u64, PendingRequest>,
+    deliveries: VecDeque<CommandDelivery>,
+}
+
+impl CommandState {
+    fn new() -> Self {
+        Self {
+            next_id: 1,
+            session: 0,
+            session_open: false,
+            pending: HashMap::new(),
+            deliveries: VecDeque::new(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogEntry {
@@ -108,22 +166,128 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
     format!("{}...", &text[..end])
 }
 
+#[derive(Default)]
+struct OutboundState {
+    queue: VecDeque<String>,
+    shutdown: bool,
+    closed: bool,
+}
+
 struct ProcessControl {
     stdin: Mutex<Option<ChildStdin>>,
+    outbound: Mutex<OutboundState>,
+    wake: Condvar,
 }
 
 impl ProcessControl {
-    fn send_shutdown(&self) {
-        let mut guard = lock(&self.stdin);
-        if let Some(mut stdin) = guard.take() {
-            let _ = stdin.write_all(ipc::SHUTDOWN_COMMAND.as_bytes());
-            let _ = stdin.flush();
-            // `stdin` is dropped here, closing the pipe and delivering EOF too.
+    fn new(stdin: ChildStdin) -> Self {
+        Self {
+            stdin: Mutex::new(Some(stdin)),
+            outbound: Mutex::new(OutboundState::default()),
+            wake: Condvar::new(),
         }
     }
 
+    fn start_writer(self: &Arc<Self>) -> std::io::Result<JoinHandle<()>> {
+        let control = Arc::clone(self);
+        thread::Builder::new()
+            .name("ferroloom-writer".to_owned())
+            .spawn(move || writer_loop(control))
+    }
+
+    fn can_enqueue(&self) -> bool {
+        let outbound = lock(&self.outbound);
+        !outbound.shutdown && !outbound.closed && outbound.queue.len() < OUTBOUND_MAX_LINES
+    }
+
+    fn try_enqueue_request(&self, line: String) -> Result<(), ()> {
+        let mut outbound = lock(&self.outbound);
+        if outbound.shutdown || outbound.closed || outbound.queue.len() >= OUTBOUND_MAX_LINES {
+            return Err(());
+        }
+        outbound.queue.push_back(line);
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    fn send_shutdown(&self) {
+        let mut outbound = lock(&self.outbound);
+        if outbound.shutdown {
+            return;
+        }
+        outbound.shutdown = true;
+        outbound.queue.clear();
+        self.wake.notify_one();
+    }
+
     fn close_stdin(&self) {
-        let _ = lock(&self.stdin).take();
+        let mut outbound = lock(&self.outbound);
+        outbound.closed = true;
+        outbound.queue.clear();
+        self.wake.notify_one();
+    }
+}
+
+fn writer_loop(control: Arc<ProcessControl>) {
+    enum Action {
+        Write(String),
+        Shutdown,
+        Exit,
+    }
+    let mut shutdown_sent = false;
+    loop {
+        let action = {
+            let mut outbound = lock(&control.outbound);
+            loop {
+                if outbound.shutdown {
+                    if shutdown_sent {
+                        break Action::Exit;
+                    }
+                    shutdown_sent = true;
+                    break Action::Shutdown;
+                }
+                if outbound.closed {
+                    break Action::Exit;
+                }
+                if let Some(line) = outbound.queue.pop_front() {
+                    break Action::Write(line);
+                }
+                outbound = control
+                    .wake
+                    .wait(outbound)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        };
+
+        match action {
+            Action::Write(line) => {
+                let mut guard = lock(&control.stdin);
+                let write_failed = match guard.as_mut() {
+                    Some(stdin) => stdin
+                        .write_all(line.as_bytes())
+                        .and_then(|_| stdin.write_all(b"\n"))
+                        .and_then(|_| stdin.flush())
+                        .is_err(),
+                    None => false,
+                };
+                if write_failed {
+                    guard.take();
+                }
+            }
+            Action::Shutdown => {
+                let mut guard = lock(&control.stdin);
+                if let Some(mut stdin) = guard.take() {
+                    let _ = stdin.write_all(ipc::SHUTDOWN_COMMAND.as_bytes());
+                    let _ = stdin.flush();
+                    // `stdin` is dropped here, closing the pipe and delivering EOF too.
+                }
+            }
+            Action::Exit => {
+                let mut guard = lock(&control.stdin);
+                guard.take();
+                return;
+            }
+        }
     }
 }
 
@@ -133,6 +297,8 @@ pub struct BridgeRuntime {
     state: Mutex<BridgeState>,
     state_changed: Condvar,
     shutdown_requested: AtomicBool,
+    protocol: AtomicU64,
+    commands: Mutex<CommandState>,
     control: Mutex<Option<Arc<ProcessControl>>>,
 }
 
@@ -149,6 +315,8 @@ impl BridgeRuntime {
             state: Mutex::new(BridgeState::Starting),
             state_changed: Condvar::new(),
             shutdown_requested: AtomicBool::new(false),
+            protocol: AtomicU64::new(0),
+            commands: Mutex::new(CommandState::new()),
             control: Mutex::new(None),
         }
     }
@@ -261,6 +429,234 @@ impl BridgeRuntime {
             control.send_shutdown();
         }
     }
+
+    fn set_protocol(&self, version: u64) {
+        self.protocol.store(version, Ordering::SeqCst);
+    }
+
+    fn protocol(&self) -> u64 {
+        self.protocol.load(Ordering::SeqCst)
+    }
+
+    /// Marks the start of a new world/server session; pending command replies from an
+    /// earlier world are discarded and ids continue increasing (never reused).
+    pub fn begin_server_session(&self) {
+        let mut commands = lock(&self.commands);
+        commands.session = commands.session.wrapping_add(1);
+        commands.session_open = true;
+        commands.pending.clear();
+        commands.deliveries.clear();
+    }
+
+    /// Marks the world/server session closed and drops every pending or undelivered reply.
+    pub fn end_server_session(&self) {
+        let mut commands = lock(&self.commands);
+        commands.session_open = false;
+        commands.pending.clear();
+        commands.deliveries.clear();
+    }
+
+    /// Checks whether a new command can be sent without waiting or detaching a reply handle.
+    pub fn command_acceptance(&self) -> Result<(), CommandSubmitError> {
+        if self.state() != BridgeState::Ready {
+            return Err(CommandSubmitError::Unavailable);
+        }
+        if self.protocol() < ipc::PROTOCOL_VERSION {
+            return Err(CommandSubmitError::UnsupportedProtocol);
+        }
+        let commands = lock(&self.commands);
+        if !commands.session_open {
+            return Err(CommandSubmitError::NoSession);
+        }
+        if commands.pending.len() >= MAX_IN_FLIGHT_COMMANDS
+            || commands.deliveries.len() >= COMMAND_DELIVERIES_MAX
+        {
+            return Err(CommandSubmitError::Busy);
+        }
+        let control = lock(&self.control).clone();
+        match control {
+            Some(control) if control.can_enqueue() => Ok(()),
+            Some(_) => Err(CommandSubmitError::Busy),
+            None => Err(CommandSubmitError::Unavailable),
+        }
+    }
+
+    /// Enqueues a command request for the Java bridge and records the reply handle under a
+    /// monotonically increasing request id. Never performs pipe I/O on the calling thread.
+    pub fn submit_command(
+        &self,
+        handle: CommandReplyHandle,
+        command: &str,
+        args: &[String],
+    ) -> Result<u64, CommandSubmitError> {
+        if self.state() != BridgeState::Ready {
+            return Err(CommandSubmitError::Unavailable);
+        }
+        if self.protocol() < ipc::PROTOCOL_VERSION {
+            return Err(CommandSubmitError::UnsupportedProtocol);
+        }
+        let control = lock(&self.control)
+            .clone()
+            .ok_or(CommandSubmitError::Unavailable)?;
+        let mut commands = lock(&self.commands);
+        if !commands.session_open {
+            return Err(CommandSubmitError::NoSession);
+        }
+        if commands.pending.len() >= MAX_IN_FLIGHT_COMMANDS
+            || commands.deliveries.len() >= COMMAND_DELIVERIES_MAX
+        {
+            return Err(CommandSubmitError::Busy);
+        }
+        let id = commands.next_id;
+        commands.next_id = commands.next_id.wrapping_add(1);
+        if commands.next_id == 0 {
+            commands.next_id = 1;
+        }
+        let session = commands.session;
+        let line = ipc::encode_command_request(id, command, args);
+        commands.pending.insert(
+            id,
+            PendingRequest {
+                handle,
+                deadline: Instant::now() + COMMAND_TIMEOUT,
+                session,
+            },
+        );
+        if control.try_enqueue_request(line).is_err() {
+            commands.pending.remove(&id);
+            return Err(CommandSubmitError::Busy);
+        }
+        Ok(id)
+    }
+
+    fn handle_command_response(&self, response: CommandResponse) {
+        let id = response.id();
+        let mut warning: Option<String> = None;
+        let mut commands = lock(&self.commands);
+        let Some(pending) = commands.pending.remove(&id) else {
+            drop(commands);
+            self.push_log(
+                LogLevel::Info,
+                format!("command response ignored: id={id} (late or unknown)"),
+            );
+            return;
+        };
+        if !commands.session_open || pending.session != commands.session {
+            drop(commands);
+            self.push_log(
+                LogLevel::Info,
+                format!("command response ignored: id={id} (session closed)"),
+            );
+            return;
+        }
+        let text = match response {
+            CommandResponse::Ok {
+                text, truncated, ..
+            } => {
+                let (normalized, was_truncated) =
+                    ipc::normalize_reply_text(&text, ipc::MAX_REPLY_BYTES);
+                if truncated || was_truncated {
+                    warning = Some(format!(
+                        "command response id={id} truncated to fit chat limit"
+                    ));
+                }
+                if normalized.is_empty() {
+                    "[FerroLoom] Error en el mod Java (EMPTY_REPLY): respuesta vacía".to_owned()
+                } else {
+                    normalized
+                }
+            }
+            CommandResponse::Error { code, message, .. } => {
+                let (code, _) = ipc::normalize_reply_text(&code, 64);
+                let (message, _) = ipc::normalize_reply_text(&message, ipc::MAX_ERROR_BYTES);
+                let code = if code.is_empty() {
+                    "ERROR".to_owned()
+                } else {
+                    code
+                };
+                if code == "BUSY" {
+                    if message.is_empty() {
+                        "[FerroLoom] ocupado".to_owned()
+                    } else {
+                        format!("[FerroLoom] ocupado: {message}")
+                    }
+                } else if code == "NOT_READY" {
+                    "[FerroLoom] no disponible: el mod Java aún no está listo".to_owned()
+                } else if message.is_empty() {
+                    format!("[FerroLoom] Error en el mod Java ({code})")
+                } else {
+                    format!("[FerroLoom] Error en el mod Java ({code}): {message}")
+                }
+            }
+        };
+        if commands.deliveries.len() < COMMAND_DELIVERIES_MAX {
+            commands.deliveries.push_back(CommandDelivery {
+                handle: pending.handle,
+                text,
+            });
+        } else {
+            warning = Some(format!("command delivery queue full; dropping id={id}"));
+        }
+        drop(commands);
+        if let Some(warning) = warning {
+            self.push_log(LogLevel::Warn, warning);
+        }
+    }
+
+    /// Moves expired pending requests to error deliveries and returns up to `max`
+    /// deliveries for the server thread to send with `reply_later`. Never blocks.
+    pub fn drain_command_work(&self, now: Instant, max: usize) -> Vec<CommandDelivery> {
+        let mut commands = lock(&self.commands);
+        if !commands.session_open {
+            commands.pending.clear();
+            commands.deliveries.clear();
+            return Vec::new();
+        }
+        let expired: Vec<u64> = commands
+            .pending
+            .iter()
+            .filter(|(_, pending)| pending.deadline <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired {
+            if let Some(pending) = commands.pending.remove(&id)
+                && commands.deliveries.len() < COMMAND_DELIVERIES_MAX
+            {
+                commands.deliveries.push_back(CommandDelivery {
+                    handle: pending.handle,
+                    text: "[FerroLoom] El mod Java no respondió a tiempo".to_owned(),
+                });
+            }
+        }
+        let mut out = Vec::new();
+        while out.len() < max {
+            let Some(delivery) = commands.deliveries.pop_front() else {
+                break;
+            };
+            out.push(delivery);
+        }
+        out
+    }
+
+    /// Fails every pending request, for example when the bridge JVM exits unexpectedly.
+    fn fail_pending_commands(&self, text: &str) {
+        let mut commands = lock(&self.commands);
+        if !commands.session_open {
+            commands.pending.clear();
+            commands.deliveries.clear();
+            return;
+        }
+        let pending: Vec<PendingRequest> =
+            commands.pending.drain().map(|(_, entry)| entry).collect();
+        for request in pending {
+            if commands.deliveries.len() < COMMAND_DELIVERIES_MAX {
+                commands.deliveries.push_back(CommandDelivery {
+                    handle: request.handle,
+                    text: text.to_owned(),
+                });
+            }
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -365,6 +761,8 @@ pub fn run_supervisor(config: Config, runtime: Arc<BridgeRuntime>, shutdown_time
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    #[cfg(test)]
+    let spawn_guard = crate::test_support::lock_script_spawn();
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -375,6 +773,8 @@ pub fn run_supervisor(config: Config, runtime: Arc<BridgeRuntime>, shutdown_time
             return;
         }
     };
+    #[cfg(test)]
+    drop(spawn_guard);
 
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -385,9 +785,16 @@ pub fn run_supervisor(config: Config, runtime: Arc<BridgeRuntime>, shutdown_time
         return;
     };
 
-    let control = Arc::new(ProcessControl {
-        stdin: Mutex::new(Some(stdin)),
-    });
+    let control = Arc::new(ProcessControl::new(stdin));
+    let writer_handle = match control.start_writer() {
+        Ok(handle) => handle,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            runtime.fail(format!("failed to spawn bridge writer thread: {error}"));
+            return;
+        }
+    };
     runtime.install_control(control.clone());
 
     let (tx, rx) = mpsc::channel();
@@ -399,6 +806,7 @@ pub fn run_supervisor(config: Config, runtime: Arc<BridgeRuntime>, shutdown_time
             let _ = child.kill();
             let _ = child.wait();
             control.close_stdin();
+            let _ = writer_handle.join();
             return;
         }
     };
@@ -411,6 +819,7 @@ pub fn run_supervisor(config: Config, runtime: Arc<BridgeRuntime>, shutdown_time
             let _ = child.wait();
             control.close_stdin();
             let _ = stdout_handle.join();
+            let _ = writer_handle.join();
             return;
         }
     };
@@ -420,6 +829,7 @@ pub fn run_supervisor(config: Config, runtime: Arc<BridgeRuntime>, shutdown_time
         &mut child,
         &rx,
         control,
+        writer_handle,
         &runtime,
         shutdown_timeout,
         [stdout_handle, stderr_handle],
@@ -430,6 +840,7 @@ fn supervise_child(
     child: &mut std::process::Child,
     rx: &Receiver<BridgeMessage>,
     control: Arc<ProcessControl>,
+    writer: JoinHandle<()>,
     runtime: &BridgeRuntime,
     shutdown_timeout: Duration,
     readers: [JoinHandle<()>; 2],
@@ -522,6 +933,8 @@ fn supervise_child(
         );
     }
     control.close_stdin();
+    let _ = writer.join();
+    runtime.fail_pending_commands("[FerroLoom] El bridge Java se cerró antes de responder");
 
     let status_text = match child_status {
         Some(status) => describe_status(&status),
@@ -573,6 +986,57 @@ fn describe_status(status: &ExitStatus) -> String {
     }
 }
 
+enum LineRead {
+    Eof,
+    Line,
+    TooLong,
+}
+
+fn read_bounded_line<R: Read>(
+    reader: &mut BufReader<R>,
+    max_bytes: usize,
+    buffer: &mut Vec<u8>,
+) -> std::io::Result<LineRead> {
+    buffer.clear();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(if buffer.is_empty() {
+                LineRead::Eof
+            } else {
+                LineRead::Line
+            });
+        }
+        if let Some(position) = available.iter().position(|&byte| byte == b'\n') {
+            if buffer.len().saturating_add(position) > max_bytes {
+                reader.consume(position + 1);
+                return Ok(LineRead::TooLong);
+            }
+            buffer.extend_from_slice(&available[..position]);
+            reader.consume(position + 1);
+            return Ok(LineRead::Line);
+        }
+        let length = available.len();
+        if buffer.len().saturating_add(length) > max_bytes {
+            reader.consume(length);
+            loop {
+                let available = reader.fill_buf()?;
+                if available.is_empty() {
+                    return Ok(LineRead::TooLong);
+                }
+                if let Some(position) = available.iter().position(|&byte| byte == b'\n') {
+                    reader.consume(position + 1);
+                    return Ok(LineRead::TooLong);
+                }
+                let length = available.len();
+                reader.consume(length);
+            }
+        }
+        buffer.extend_from_slice(available);
+        reader.consume(length);
+    }
+}
+
 fn spawn_reader<R: Read + Send + 'static>(
     reader: R,
     stream: StreamName,
@@ -584,11 +1048,10 @@ fn spawn_reader<R: Read + Send + 'static>(
             let mut reader = BufReader::new(reader);
             let mut buffer = Vec::new();
             loop {
-                buffer.clear();
-                match reader.read_until(b'\n', &mut buffer) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        while matches!(buffer.last(), Some(b'\n' | b'\r')) {
+                match read_bounded_line(&mut reader, ipc::MAX_PROTOCOL_LINE_BYTES, &mut buffer) {
+                    Ok(LineRead::Eof) => break,
+                    Ok(LineRead::Line) => {
+                        while matches!(buffer.last(), Some(b'\r')) {
                             buffer.pop();
                         }
                         let line = String::from_utf8_lossy(&buffer).into_owned();
@@ -599,6 +1062,13 @@ fn spawn_reader<R: Read + Send + 'static>(
                         if tx.send(message).is_err() {
                             return;
                         }
+                    }
+                    Ok(LineRead::TooLong) => {
+                        let _ = tx.send(BridgeMessage::StreamError(
+                            stream,
+                            format!("line exceeds {} bytes", ipc::MAX_PROTOCOL_LINE_BYTES),
+                        ));
+                        break;
                     }
                     Err(error) => {
                         let _ = tx.send(BridgeMessage::StreamError(stream, error.to_string()));
@@ -648,12 +1118,15 @@ fn handle_protocol_line(line: &str, runtime: &BridgeRuntime, protocol: &mut Prot
                 bridge,
                 java,
                 fabric_loader,
-            } => runtime.push_log(
-                LogLevel::Info,
-                format!(
-                    "bridge hello: protocol={version} bridge={bridge} java={java} fabricLoader={fabric_loader}"
-                ),
-            ),
+            } => {
+                runtime.set_protocol(version);
+                runtime.push_log(
+                    LogLevel::Info,
+                    format!(
+                        "bridge hello: protocol={version} bridge={bridge} java={java} fabricLoader={fabric_loader}"
+                    ),
+                );
+            }
             Event::ModDiscovered { id, version, name } => runtime.push_log(
                 LogLevel::Info,
                 format!("mod discovered: {id} {version} ({name})"),
@@ -705,6 +1178,7 @@ fn handle_protocol_line(line: &str, runtime: &BridgeRuntime, protocol: &mut Prot
                 );
                 runtime.request_shutdown();
             }
+            Event::CommandResponse(response) => runtime.handle_command_response(response),
             Event::Unknown { kind } => {
                 runtime.push_log(LogLevel::Info, format!("bridge event: {kind}"));
             }
@@ -815,6 +1289,7 @@ mod tests {
         // Write to a temporary file and rename after closing it, so a process
         // spawned concurrently by another test cannot inherit a writable fd for
         // the script and fail with ETXTBSY when executing it.
+        let _guard = crate::test_support::lock_script_spawn();
         let temporary = path.with_extension("tmp");
         std::fs::write(&temporary, content).expect("write script");
         #[cfg(unix)]
@@ -836,6 +1311,22 @@ mod tests {
             bridge_dir,
             java,
         }
+    }
+
+    #[test]
+    fn protocol_line_reader_rejects_oversized_lines_and_recovers() {
+        let data = b"12345\nnext\n";
+        let mut reader = BufReader::new(&data[..]);
+        let mut buffer = Vec::new();
+        assert!(matches!(
+            read_bounded_line(&mut reader, 4, &mut buffer).unwrap(),
+            LineRead::TooLong
+        ));
+        assert!(matches!(
+            read_bounded_line(&mut reader, 4, &mut buffer).unwrap(),
+            LineRead::Line
+        ));
+        assert_eq!(buffer, b"next");
     }
 
     #[test]
@@ -993,6 +1484,217 @@ mod tests {
         assert!(
             !Path::new(&format!("/proc/{pid}")).exists(),
             "hung JVM process {pid} is still alive"
+        );
+    }
+
+    #[cfg(unix)]
+    fn spawn_fake_protocol_bridge(
+        temp: &TempDir,
+        label: &str,
+        body: &str,
+    ) -> (Arc<BridgeRuntime>, JoinHandle<()>) {
+        let bridge_dir = temp.path().join("bridge");
+        std::fs::create_dir_all(&bridge_dir).unwrap();
+        std::fs::write(bridge_dir.join("ferroloom-bridge.jar"), b"").unwrap();
+        let java = temp.path().join(format!("java-{label}"));
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' '{{\"type\":\"hello\",\"protocol\":2,\"bridge\":\"fake\",\"java\":\"25\",\"fabricLoader\":\"0.20.1\"}}' '{{\"type\":\"ready\",\"mods\":0}}'\n{body}\n"
+        );
+        write_script(&java, &script);
+        let config = fake_config(temp, java, bridge_dir);
+        let runtime = Arc::new(BridgeRuntime::new());
+        let handle = spawn_supervisor(config, runtime.clone(), Duration::from_millis(250))
+            .expect("spawn fake bridge");
+        assert!(runtime.wait_for_ready(Duration::from_secs(3)));
+        (runtime, handle)
+    }
+
+    #[cfg(unix)]
+    fn finish_fake_bridge(runtime: &Arc<BridgeRuntime>, handle: JoinHandle<()>) {
+        runtime.request_shutdown();
+        assert!(runtime.wait_for_finished(Duration::from_secs(3)));
+        handle.join().expect("fake bridge supervisor");
+    }
+
+    const READ_UNTIL_SHUTDOWN: &str =
+        "while IFS= read -r line; do\n  case \"$line\" in *'\"shutdown\"'*) exit 0;; esac\ndone\n";
+
+    #[cfg(unix)]
+    #[test]
+    fn command_id_is_kept_until_ready_then_times_out_and_ignores_late_reply() {
+        let temp = TempDir::new("command-timeout");
+        let (runtime, handle) = spawn_fake_protocol_bridge(&temp, "timeout", READ_UNTIL_SHUTDOWN);
+        runtime.begin_server_session();
+        let handle_id = CommandReplyHandle::new(1);
+        let id = runtime
+            .submit_command(handle_id, "floom hello", &["Ender".to_owned()])
+            .expect("submit command");
+        assert_eq!(id, 1);
+        assert!(runtime.drain_command_work(Instant::now(), 32).is_empty());
+
+        let deliveries = runtime.drain_command_work(Instant::now() + Duration::from_secs(10), 32);
+        assert_eq!(deliveries.len(), 1);
+        assert!(deliveries[0].text.contains("no respondió a tiempo"));
+
+        runtime.handle_command_response(CommandResponse::Ok {
+            id,
+            text: "late reply".to_owned(),
+            truncated: false,
+        });
+        assert!(runtime.drain_command_work(Instant::now(), 32).is_empty());
+        assert!(
+            runtime
+                .drain_logs()
+                .iter()
+                .any(|entry| entry.line.contains("command response ignored"))
+        );
+        finish_fake_bridge(&runtime, handle);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn jvm_crash_fails_pending_commands_with_chat_error() {
+        let temp = TempDir::new("command-crash");
+        let (runtime, handle) = spawn_fake_protocol_bridge(
+            &temp,
+            "crash",
+            "IFS= read -r line\ncase \"$line\" in *'\"shutdown\"'*) exit 0;; *) exit 7;; esac\n",
+        );
+        runtime.begin_server_session();
+        let id = runtime
+            .submit_command(
+                CommandReplyHandle::new(2),
+                "floom hello",
+                &["Ender".to_owned()],
+            )
+            .expect("submit command");
+        assert_eq!(id, 1);
+        assert!(runtime.wait_for_finished(Duration::from_secs(3)));
+        handle.join().expect("supervisor thread");
+
+        assert_eq!(runtime.state(), BridgeState::Failed);
+        let deliveries = runtime.drain_command_work(Instant::now(), 32);
+        assert_eq!(deliveries.len(), 1);
+        assert!(deliveries[0].text.contains("se cerró antes de responder"));
+        let logs = runtime.drain_logs();
+        assert!(logs.iter().any(|entry| {
+            entry.level == LogLevel::Error
+                && entry.line.contains("bridge exited unexpectedly")
+                && entry.line.contains("exit code 7")
+        }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_errors_map_to_user_messages_and_replies_are_truncated() {
+        let temp = TempDir::new("command-errors");
+        let (runtime, handle) = spawn_fake_protocol_bridge(&temp, "errors", READ_UNTIL_SHUTDOWN);
+        runtime.begin_server_session();
+        let id = runtime
+            .submit_command(CommandReplyHandle::new(3), "floom fail", &[])
+            .expect("submit fail");
+        runtime.handle_command_response(CommandResponse::Error {
+            id,
+            code: "HANDLER_FAILED".to_owned(),
+            message: "IllegalStateException: boom".to_owned(),
+        });
+        let deliveries = runtime.drain_command_work(Instant::now(), 32);
+        assert_eq!(deliveries.len(), 1);
+        assert!(deliveries[0].text.contains("HANDLER_FAILED"));
+        assert!(deliveries[0].text.contains("boom"));
+
+        let id = runtime
+            .submit_command(CommandReplyHandle::new(4), "floom hello", &[])
+            .expect("submit busy");
+        runtime.handle_command_response(CommandResponse::Error {
+            id,
+            code: "BUSY".to_owned(),
+            message: "handler pool and queue are full".to_owned(),
+        });
+        let deliveries = runtime.drain_command_work(Instant::now(), 32);
+        assert_eq!(deliveries.len(), 1);
+        assert!(deliveries[0].text.contains("ocupado"));
+
+        let id = runtime
+            .submit_command(CommandReplyHandle::new(5), "floom hello", &[])
+            .expect("submit long");
+        runtime.handle_command_response(CommandResponse::Ok {
+            id,
+            text: "x".repeat(5000),
+            truncated: false,
+        });
+        let deliveries = runtime.drain_command_work(Instant::now(), 32);
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].text.len(), ipc::MAX_REPLY_BYTES);
+        assert!(deliveries[0].text.ends_with("..."));
+        assert!(
+            runtime
+                .drain_logs()
+                .iter()
+                .any(|entry| entry.line.contains("truncated"))
+        );
+        finish_fake_bridge(&runtime, handle);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_world_discards_pending_and_never_reuses_ids() {
+        let temp = TempDir::new("command-session");
+        let (runtime, handle) = spawn_fake_protocol_bridge(&temp, "session", READ_UNTIL_SHUTDOWN);
+        runtime.begin_server_session();
+        let first = runtime
+            .submit_command(CommandReplyHandle::new(6), "floom hello", &[])
+            .expect("submit first");
+        runtime.end_server_session();
+        assert!(
+            runtime
+                .drain_command_work(Instant::now() + Duration::from_secs(10), 32)
+                .is_empty()
+        );
+        runtime.handle_command_response(CommandResponse::Ok {
+            id: first,
+            text: "old world".to_owned(),
+            truncated: false,
+        });
+        assert!(runtime.drain_command_work(Instant::now(), 32).is_empty());
+
+        runtime.begin_server_session();
+        let second = runtime
+            .submit_command(CommandReplyHandle::new(7), "floom hello", &[])
+            .expect("submit second");
+        assert!(second > first, "ids must not be reused between worlds");
+        runtime.handle_command_response(CommandResponse::Ok {
+            id: first,
+            text: "stale after new world".to_owned(),
+            truncated: false,
+        });
+        assert!(runtime.drain_command_work(Instant::now(), 32).is_empty());
+        runtime.handle_command_response(CommandResponse::Ok {
+            id: second,
+            text: "Hello, Ender!".to_owned(),
+            truncated: false,
+        });
+        let deliveries = runtime.drain_command_work(Instant::now(), 32);
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].text, "Hello, Ender!");
+        finish_fake_bridge(&runtime, handle);
+    }
+
+    #[test]
+    fn command_acceptance_is_unavailable_without_ready_bridge_or_session() {
+        let runtime = BridgeRuntime::new();
+        assert_eq!(
+            runtime.command_acceptance(),
+            Err(CommandSubmitError::Unavailable)
+        );
+        runtime.begin_server_session();
+        assert_eq!(
+            runtime.submit_command(
+                CommandReplyHandle::new(8),
+                "floom hello",
+                &["Ender".to_owned()]
+            ),
+            Err(CommandSubmitError::Unavailable)
         );
     }
 }

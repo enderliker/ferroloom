@@ -171,3 +171,76 @@ fn full_flow_with_example_mod_logs_and_shuts_down_cleanly() {
         "unexpected error logs: {logs:#?}"
     );
 }
+
+#[test]
+fn full_flow_command_round_trip_with_example_mod() {
+    let temp = TempDir::new("command");
+    let instance = temp.path().join("instance");
+    install_bridge_fixture(&instance);
+
+    let env = Env {
+        fabric_mods: None,
+        bridge_dir: None,
+        java: None,
+        java_home: std::env::var_os("JAVA_HOME"),
+        path: std::env::var_os("PATH"),
+    };
+    let config = env
+        .resolve(&instance)
+        .expect("resolve configuration and java");
+
+    let runtime = Arc::new(BridgeRuntime::new());
+    let handle = spawn_supervisor(config, runtime.clone(), DEFAULT_SHUTDOWN_TIMEOUT)
+        .expect("spawn supervisor");
+    assert!(
+        runtime.wait_for_ready(Duration::from_secs(15)),
+        "bridge did not become ready; logs={:#?}",
+        runtime.drain_logs()
+    );
+    runtime.begin_server_session();
+    let id = runtime
+        .submit_command(
+            mod_api::CommandReplyHandle::new(1),
+            "floom hello",
+            &["Ender".to_owned()],
+        )
+        .expect("submit command");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut delivery = None;
+    while Instant::now() < deadline {
+        let mut ready = runtime.drain_command_work(Instant::now(), 32);
+        if let Some(first) = ready.drain(..).next() {
+            delivery = Some(first);
+            break;
+        }
+        if matches!(runtime.state(), BridgeState::Failed | BridgeState::Stopped) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let delivery = match delivery {
+        Some(delivery) => delivery,
+        None => {
+            runtime.request_shutdown();
+            let _ = runtime.wait_for_finished(Duration::from_secs(7));
+            let logs = runtime.drain_logs();
+            let _ = handle.join();
+            panic!(
+                "no command delivery for id={id}; state={:?}; logs={logs:#?}",
+                runtime.state()
+            );
+        }
+    };
+    assert_eq!(delivery.text, "Hello, Ender!");
+
+    runtime.request_shutdown();
+    assert!(runtime.wait_for_finished(Duration::from_secs(7)));
+    handle.join().expect("join supervisor");
+    assert_eq!(runtime.state(), BridgeState::Stopped);
+    let logs = runtime.drain_logs();
+    assert!(
+        !logs.iter().any(|entry| entry.level == LogLevel::Error),
+        "unexpected error logs: {logs:#?}"
+    );
+}

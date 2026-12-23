@@ -5,10 +5,14 @@ from __future__ import annotations
 
 import shutil
 
-from common import BUILD, EXAMPLE_DIR, EXAMPLE_JAR, classpath, run, tool
+from common import BRIDGE_JAR, BUILD, EXAMPLE_DIR, EXAMPLE_JAR, classpath, run, tool
 
 
 def build_example_mod():
+    if not BRIDGE_JAR.is_file():
+        raise SystemExit(
+            f"missing {BRIDGE_JAR}; run `python3 tools/build_bridge.py` first"
+        )
     source_root = EXAMPLE_DIR / "src" / "main" / "java"
     resources = EXAMPLE_DIR / "src" / "main" / "resources"
     classes = BUILD / "example-mod" / "classes"
@@ -19,7 +23,7 @@ def build_example_mod():
     if not sources:
         raise SystemExit(f"no Java sources found under {source_root}")
 
-    run([tool("javac"), "-cp", classpath(), "-d", str(classes), *sources])
+    run([tool("javac"), "-cp", classpath(BRIDGE_JAR), "-d", str(classes), *sources])
     shutil.copytree(resources, classes, dirs_exist_ok=True)
 
     EXAMPLE_JAR.parent.mkdir(parents=True, exist_ok=True)

@@ -13,15 +13,32 @@ pub mod ipc;
 #[cfg(test)]
 mod bridge_full_flow_tests;
 
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::{Mutex, MutexGuard};
+
+    // Serialises creating executable test scripts and spawning test processes:
+    // a child forked while another test has the script's temporary fd open can
+    // inherit that fd and make a later exec fail with ETXTBSY.
+    static SCRIPT_SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn lock_script_spawn() -> MutexGuard<'static, ()> {
+        SCRIPT_SPAWN_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mod_api::{
-    self, ConsoleLevel, Hooks, RegistrationContext, ServerHost, ServerStartedEvent,
-    ServerStartingEvent, ServerStoppingEvent, ServerTickEvent,
+    self, Command, CommandArgumentValue, CommandSource, ConsoleLevel, Flow, Hooks,
+    RegisterCommandsEvent, RegistrationContext, RunModCommandEvent, ServerHost, ServerStartedEvent,
+    ServerStartingEvent, ServerStoppedEvent, ServerStoppingEvent, ServerTickEvent, Text,
 };
 
-use crate::bridge::{BridgeRuntime, DEFAULT_SHUTDOWN_TIMEOUT};
+use crate::bridge::{BridgeRuntime, DEFAULT_SHUTDOWN_TIMEOUT, MAX_COMMAND_DELIVERIES_PER_TICK};
 use crate::ipc::LogLevel;
 
 pub const MOD_ID: &str = "ferroloom";
@@ -44,6 +61,66 @@ impl FerroLoom {
                 LogLevel::Error => ConsoleLevel::Error,
             };
             let _ = host.messages().console_log(MOD_ID, level, &entry.line);
+        }
+    }
+
+    fn drain_command_deliveries(&self, host: &mut dyn ServerHost) {
+        let Some(runtime) = self.runtime.get() else {
+            return;
+        };
+        for delivery in runtime.drain_command_work(Instant::now(), MAX_COMMAND_DELIVERIES_PER_TICK)
+        {
+            if let Err(refusal) = host
+                .commands()
+                .reply_later(delivery.handle, Text::literal(delivery.text))
+            {
+                runtime.push_log(
+                    LogLevel::Warn,
+                    format!("command reply not delivered: {refusal:?}"),
+                );
+            }
+        }
+    }
+
+    fn handle_command(&self, host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> Flow {
+        if event.command.literals.first().map(String::as_str) != Some("floom") {
+            return Flow::Continue;
+        }
+        let fail = |host: &mut dyn ServerHost, message: &str| {
+            let _ = host.commands().failure(Text::literal(message.to_owned()));
+            Flow::Cancel
+        };
+
+        if !matches!(event.source, CommandSource::Player { .. }) {
+            return fail(host, "[FerroLoom] solo disponible para jugadores");
+        }
+        let Some(runtime) = self.runtime.get() else {
+            return fail(host, "[FerroLoom] no disponible");
+        };
+        if let Err(error) = runtime.command_acceptance() {
+            return fail(host, error.user_message());
+        }
+        let Some(CommandArgumentValue::String(name)) = event.command.argument("name") else {
+            return fail(host, "[FerroLoom] uso: /floom <nombre> [argumentos]");
+        };
+        let mut args = Vec::new();
+        if let Some(argument) = event.command.argument("args") {
+            match argument {
+                CommandArgumentValue::String(text) => args.push(text.clone()),
+                _ => return fail(host, "[FerroLoom] argumento inválido"),
+            }
+        }
+        let command = format!("floom {name}");
+        if let Err(error) = ipc::validate_command_request(&command, &args) {
+            return fail(host, &format!("[FerroLoom] {error}"));
+        }
+
+        let Some(handle) = host.commands().detach_reply() else {
+            return fail(host, "[FerroLoom] no disponible");
+        };
+        match runtime.submit_command(handle, &command, &args) {
+            Ok(_) => Flow::Cancel,
+            Err(error) => fail(host, error.user_message()),
         }
     }
 
@@ -89,7 +166,27 @@ impl Hooks for FerroLoom {
         self.start_with_result(config, DEFAULT_SHUTDOWN_TIMEOUT);
     }
 
+    fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
+        // Registered independently of the Java bridge state: the server can ask for the
+        // command tree before Java is ready (or on /reload after a failure).
+        event.commands.push(Command::new("floom <name:word>"));
+        event
+            .commands
+            .push(Command::new("floom <name:word> <args:text>"));
+    }
+
+    fn run_mod_command(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut RunModCommandEvent<'_>,
+    ) -> Flow {
+        self.handle_command(host, event)
+    }
+
     fn server_starting(&self, host: &mut dyn ServerHost, _event: &mut ServerStartingEvent) {
+        if let Some(runtime) = self.runtime.get() {
+            runtime.begin_server_session();
+        }
         self.flush_logs(host);
     }
 
@@ -99,9 +196,21 @@ impl Hooks for FerroLoom {
 
     fn server_tick(&self, host: &mut dyn ServerHost, _event: &mut ServerTickEvent<'_>) {
         self.flush_logs(host);
+        self.drain_command_deliveries(host);
+        self.flush_logs(host);
     }
 
     fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
+        if let Some(runtime) = self.runtime.get() {
+            runtime.end_server_session();
+        }
+        self.flush_logs(host);
+    }
+
+    fn server_stopped(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
+        if let Some(runtime) = self.runtime.get() {
+            runtime.end_server_session();
+        }
         self.flush_logs(host);
     }
 }
@@ -170,6 +279,7 @@ mod tests {
         std::fs::write(bridge_dir.join("ferroloom-bridge.jar"), b"").unwrap();
         let java = temp.path().join("java");
         let java_tmp = temp.path().join("java.tmp");
+        let _guard = crate::test_support::lock_script_spawn();
         std::fs::write(&java_tmp, b"#!/bin/sh\nIFS= read -r line\nexit 0\n").unwrap();
         let mut permissions = std::fs::metadata(&java_tmp).unwrap().permissions();
         permissions.set_mode(0o755);

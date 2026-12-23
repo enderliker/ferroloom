@@ -1,5 +1,7 @@
 package dev.ferroloom.example;
 
+import dev.ferroloom.api.FerroLoomCommands;
+
 import net.fabricmc.api.ModInitializer;
 
 import org.slf4j.Logger;
@@ -11,6 +13,14 @@ public final class FerroLoomExample implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        FerroLoomCommands.register("floom hello", request -> {
+            String name = request.arguments().isEmpty() ? "" : request.arguments().get(0);
+            LOGGER.info("Handling floom hello request {} for '{}'", request.id(), name);
+            if (name.isEmpty()) {
+                return "Hello!";
+            }
+            return "Hello, " + name + "!";
+        });
         LOGGER.info("FerroLoom example mod initialized (onInitialize)");
     }
 }

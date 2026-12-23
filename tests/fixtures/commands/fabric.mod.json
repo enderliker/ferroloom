@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "ferroloom-commands",
+  "version": "1.0.0",
+  "name": "FerroLoom Commands Fixture",
+  "environment": "client",
+  "entrypoints": {
+    "main": ["dev.ferroloom.fixture.commands.CommandsMod"]
+  }
+}
