@@ -1,7 +1,7 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Tarea 1 y su addendum de logging de cliente completados; en curso la Tarea 2 (prueba aislada de Fabric Loader sin Knot)**.
-> El bridge Java **no comienza** hasta superar la Tarea 2.
+> Estado: **Tareas 1 y 2 completadas; gate de Fabric Loader sin Knot superado. En espera de revisión antes de la Tarea 3 (bridge Java)**.
+> El bridge Java **no ha comenzado**; las tareas 3–5 esperan revisión.
 
 ## 1. Objetivo
 
@@ -197,11 +197,27 @@ Referencias de solo lectura que ya están en el workspace y **no** forman parte 
 - [x] Verificar en `latest.log` cómo escribe el mod nativo (crate `log` o `Host::log`) con el SDK actual.
 - [x] Registrar comandos, resultados y limitaciones en `PLAN.md` y en `docs/task-1.md`.
 
-Detalle completo, comandos y extractos de logs en [`docs/task-1.md`](docs/task-1.md) (incluye el addendum de logging desde hooks de cliente).
+Detalle completo, comandos y extractos de logs en [`docs/task-1.md`](docs/task-1.md) (incluye el addendum de logging desde hooks de cliente). Resultado de la prueba aislada de Fabric Loader en [`docs/task-2.md`](docs/task-2.md).
 
-### Lo que falta (después de la Tarea 1)
+### Tarea 2 (completada, gate superado)
 
-- [ ] Prueba aislada de Fabric Loader sin Knot fuera del juego; si falla, parar y explicar alternativas.
+- [x] Prueba aislada de Fabric Loader 0.20.1 sin Knot ni Mixin fuera del juego.
+- [x] Descubrimiento y validación de `fabric.mod.json` con Fabric Loader.
+- [x] Ejecución de `ModInitializer.onInitialize` mediante `invokeEntrypoints("main", ...)`.
+- [x] Verificado que no se cargan clases de Knot ni de Mixin (`-verbose:class`: 0 clases de `launch.knot` y 0 de `org.spongepowered`).
+- [x] Validación negativa: `fabric.mod.json` inválido y dependencia ausente rechazados por Loader con errores claros.
+- [x] Documentado en [`docs/task-2.md`](docs/task-2.md).
+
+Hallazgos clave para el bridge:
+
+- Se puede usar un launcher propio (`extends FabricLauncherBase`) con un `GameProvider` mínimo y llamar a `FabricLoaderImpl.INSTANCE.load()`, `freeze()` e `invokeEntrypoints(...)` sin Knot ni Mixin. Solo requiere `fabric-loader-0.20.1.jar` + ASM 9.10.1 (el `sponge-mixin` del instalador no se usa).
+- Loader escanea `<gameDir>/mods` por defecto; `-Dfabric.modsFolder=<ruta>` permite apuntar a `<instancia>/fabric-mods` sin tocar el classpath de la JVM.
+- El classpath de mods se aísla con un `URLClassLoader` hijo que implementa `addToClassPath`/`loadIntoTarget` del launcher.
+- Los fallos de validación/resolución lanzan `FormattedException` y se detallan por el `LogHandler`; el bridge los mapeará a `error` con `code = "MOD_RESOLUTION"`.
+- Alcance de la prueba: sin clases de Minecraft, sin remapeo y sin Mixin; los mods que referencien clases de Minecraft quedan fuera de este hito.
+
+### Lo que falta (después de la Tarea 2)
+
 - [ ] Bridge Java: protocolo, EOF en stdin, redirección de stdout, logging, descarga fijada de librerías.
 - [ ] Mod Fabric de ejemplo y su build a jar.
 - [ ] Supervisor Rust: config, lanzamiento asíncrono, hilos de lectura de stdout/stderr, parser, reenvío de logs, apagado limpio y manejo de errores.
@@ -245,6 +261,24 @@ horizon-launcher native-build horizon-mod-template \
 
 Resultado: `Native Mods: veinminer 0.1.0, horizon_inventory 0.1.0` en el crash report y `Horizon: content from 2 mod(s)` en `latest.log` (run1). Sonda separada en `/tmp/ferroloom/ferroloom-t1/probe-log` (fuera del repo): `log::info!`/`warn!` descartados (`max_level=Off`), `eprintln!` solo en stderr, y `host.messages().console_log("ferroloom_probe", ...)` escribiendo `[Server thread/INFO]: [ferroloom_probe] ...` en `latest.log` durante `server_starting`/`server_started` en un mundo nuevo headless.
 
+### Tarea 2: prueba aislada de Fabric Loader sin Knot (verificada)
+
+Se ejecutó fuera del repo en `/tmp/ferroloom/ferroloom-t2` (detalle y salidas en
+[`docs/task-2.md`](docs/task-2.md)):
+
+```sh
+ASM="libs/asm-9.10.1.jar:libs/asm-analysis-9.10.1.jar:libs/asm-commons-9.10.1.jar:libs/asm-tree-9.10.1.jar:libs/asm-util-9.10.1.jar"
+java -cp "build/spike:fabric-loader-0.20.1.jar:$ASM" \
+  dev.ferroloom.spike.SpikeMain run
+```
+
+Exit 0: Loader descubre `ferroloom-example 1.0.0` en `run/mods/`, valida su
+`fabric.mod.json`, ejecuta `onInitialize` y emite
+`FerroLoom example mod initialized (onInitialize)`. `sponge-mixin` no está en el
+classpath y `-verbose:class` confirma 0 clases de `launch.knot` y 0 de
+`org.spongepowered`. Un `fabric.mod.json` sin `id` y un mod con dependencia ausente
+son rechazados con exit 1 y errores claros de Loader.
+
 ### Fases posteriores (previsto)
 
 ```sh
@@ -276,7 +310,7 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 
 1. `docs: approve architecture and scope task 1` — esta actualización del plan.
 2. **Tarea 1 (completada)**: `chore: verify horizon-mod-template builds and loads in Horizon` — resolver tooling, compilar template sin cambios, cargar en juego, documentar logging nativo. Sin código del bridge.
-3. **Tarea 2 (gate)**: `spike: standalone Fabric Loader without Knot` — prueba aislada; si las APIs internas no lo permiten, detenerse y explicar alternativas antes de continuar.
+3. **Tarea 2 (completada, gate superado)**: `spike: standalone Fabric Loader without Knot` — prueba aislada; las APIs internas permiten Loader sin Knot ni Mixin, sin necesidad de alternativas.
 4. **Tarea 3**: `feat(bridge): add JVM bridge and example Fabric mod` — tras superar el gate.
 5. **Tarea 4**: `feat: supervise JVM bridge asynchronously from native mod` — hilos de lectura, EOF, logs, apagado; tests.
 6. **Tarea 5**: `docs: record in-game verification and remaining work`.
@@ -286,10 +320,10 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 - **Toolchain de Horizon (resuelto en Tarea 1)**: `cargo-horizon-mod` se reconstruyó desde `horizon/crates/cargo-horizon-mod`; el template fija `c666da0` (Minecraft 26.3) y ya verifica/compila sin cambios.
 - **Recursos de juego (resuelto en Tarea 1)**: se prepararon recursos reales de 26.3 con `horizon-prepare` en `/tmp/ferroloom/ferroloom-t1/resources`; no se tocó `~/.local/share/horizon`.
 - **Logging nativo (verificado en Tarea 1 y addendum)**: `log::*` en un mod nativo no escribe en `latest.log` y stderr/stdout no se vuelcan a `latest.log`. Ningún hook de cliente tiene vía de logging en el SDK; la única vía verificada es `ServerHost::messages().console_log(...)` desde hooks de servidor. `side = "both"` aprobado; los logs del bridge se guardan en un buffer acotado hasta vaciarse desde hooks de servidor, y los errores se envían también a stderr de inmediato por si nunca se abre un mundo.
-- **Fabric Loader sin Knot**: se usan APIs internas de Loader; el gate de la Tarea 2 decide si es viable. Si no, se presentarán alternativas (por ejemplo, host mínimo propio que parsee `fabric.mod.json`, o usar Knot con Mixin desactivado) sin implementarlas por iniciativa propia.
+- **Fabric Loader sin Knot (resuelto en Tarea 2)**: viable con `FabricLauncherBase` propio + `GameProvider` mínimo + `FabricLoaderImpl.load()/freeze()/invokeEntrypoints`, usando solo Loader 0.20.1 y ASM 9.10.1; sin Knot ni Mixin. Limitación: la prueba no carga clases de Minecraft ni remapea mods; los mods que las referencien quedan fuera del primer hito.
 - **Jars de terceros**: no se versionan; se descargan con versiones y SHA-256 fijados. Los mods Fabric y el bridge no viajan dentro del `.hmod`.
 - **Limitación de pruebas headless**: las ejecuciones headless no cerraron limpiamente (el timeout genera crash report; la generación de spawn de un mundo nuevo tarda). La evidencia de carga y de `console_log` es válida, pero la salida limpia del cliente se verificará en tareas posteriores.
 
 ## 9. Aprobación
 
-Arquitectura aprobada con los cambios de la sección 1. Tarea 1 y addendum de logging de cliente completados; `side = "both"` aprobado. Continuando con la Tarea 2; las tareas 3–5 esperan revisión.
+Arquitectura aprobada con los cambios de la sección 1. Tareas 1 y 2 completadas (incluido el addendum de logging de cliente); `side = "both"` aprobado y gate de Fabric Loader sin Knot superado. Las tareas 3–5 esperan revisión.
