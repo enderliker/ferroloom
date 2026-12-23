@@ -1,0 +1,238 @@
+# FerroLoom
+
+FerroLoom ejecuta mods Fabric dentro de [Horizon](https://github.com/horizon-rust/horizon)
+mediante una **JVM separada** supervisada por un mod nativo en Rust. Un bridge Java
+embebe Fabric Loader 0.20.1 **sin Knot y sin Mixin**: descubre los jars de una carpeta
+de mods, valida su `fabric.mod.json`, ejecuta el entrypoint `main`
+(`ModInitializer.onInitialize`) y reenvía los logs al `latest.log` de Horizon.
+
+Este repositorio contiene el **primer hito**:
+
+- Mod nativo Horizon `ferroloom` (`horizon-mod.toml`, `src/`), con `id = "ferroloom"` y
+  `side = "both"`.
+- Bridge Java (`bridge/`) con protocolo NDJSON por stdout, logs por stderr y cierre por
+  `shutdown`/EOF.
+- Mod Fabric de ejemplo (`examples/fabric-mod/`).
+- Scripts de descarga/compilación/pruebas/instalación en `tools/` y tests en Rust/Java.
+
+Detalle de arquitectura, decisiones y verificaciones: [`PLAN.md`](PLAN.md) y
+[`docs/`](docs/).
+
+## Alcance y limitaciones actuales
+
+- **Solo entrypoint `main`** (`net.fabricmc.api.ModInitializer`). Los entrypoints
+  `client`/`server` y Mixin no se ejecutan.
+- **Sin clases de Minecraft, Fabric API real ni remapeo**: un mod que referencie clases
+  de Minecraft o de Fabric API no cargará. Un mod que declare Mixin no los verá
+  aplicados (el bridge todavía no emite un aviso específico).
+- **Sin servidor dedicado**: el primer hito es lado cliente; el servidor integrado de un
+  mundo es lo que dispara los hooks que vuelcan logs a `latest.log`.
+- **Sin sandbox de seguridad**: la JVM es un proceso local normal con acceso a ficheros
+  y red.
+- **Logs**: el mod nativo no puede escribir en `latest.log` hasta que existe un
+  `ServerHost` (apertura de mundo). Los logs se acumulan en un buffer acotado (1024
+  líneas / 256 KiB; se descartan los más antiguos y se avisa al vaciar) y se vuelcan en
+  `server_starting`, `server_started`, `server_tick` y `server_stopping`. Los errores
+  se escriben también a stderr inmediatamente. Si nunca se abre un mundo, no aparecen
+  en `latest.log`.
+- **Prueba headless**: el cliente headless con `--timeout-seconds` no cierra
+  limpiamente (genera crash report y sale con código 1); la apertura del mundo y el
+  volcado de logs sí funcionan. El cierre ordenado real del juego no se ha observado en
+  una salida limpia, solo en tests Rust. Tras el timeout no queda ninguna JVM viva
+  (EOF en los pipes).
+- Los casos de Java/bridge ausentes y JVM que falla están cubiertos por tests Rust; si
+  la JVM ignora `shutdown`, se mata a los 5 s.
+- El `.hmod` solo contiene el mod nativo Rust: el runtime Java y los mods Fabric se
+  instalan aparte en el directorio de juego.
+
+## Requisitos
+
+Probado en Linux x86_64 con:
+
+- **Rust/rustup** y el toolchain fijado por el SDK, `1.99.1`:
+  ```sh
+  rustup toolchain install 1.99.1 --profile minimal
+  ```
+- **`cargo-horizon-mod`** del commit de Horizon fijado en `horizon-mod.toml`
+  (`c666da0ce8ba97d5542e9d321d40f9df10455e29`):
+  ```sh
+  cargo install --locked --git https://github.com/horizon-rust/horizon \
+    --rev c666da0ce8ba97d5542e9d321d40f9df10455e29 cargo-horizon-mod
+  ```
+  (En el workspace de desarrollo ya estaba instalado.)
+- **JDK 25**: `java`, `javac` y `jar` en `PATH` o `JAVA_HOME` (probado con Temurin
+  25.0.5.1). Se puede forzar un ejecutable concreto con `FERROLOOM_JAVA=/ruta/a/java`.
+- **Python 3.10+** (solo biblioteca estándar; en el entorno de prueba 3.14).
+- **Git**.
+- **Horizon launcher** (`horizon-launcher` en `PATH`) con una versión instalada que
+  corresponda al pin (`nightly-2026-12-20-c666da0`, Minecraft 26.3) para la prueba en
+  juego. Para la prueba headless opcional hacen falta los recursos preparados de
+  Minecraft 26.3 (ver más abajo) o una instalación de Minecraft/PrismLauncher desde la
+  que prepararlos con `horizon-prepare`.
+- **Red** la primera vez: `cargo horizon-mod check` descarga y verifica el SDK en
+  `.horizon/sdk/` (ignorado por git), `tools/fetch_jvm_libs.py` descarga los jars Java
+  con SHA-256 fijado en `runtime/` (ignorado por git) y Cargo descarga las dependencias
+  del SDK.
+
+## Compilar y probar sin abrir el juego
+
+Desde la raíz de un clon limpio:
+
+```sh
+git clone <url-del-repo> ferroloom
+cd ferroloom
+
+# 1. Descargar/verificar el SDK fijado y comprobar el manifiesto y el uso de la API.
+#    Esto crea .horizon/sdk/ (ignorado por git).
+cargo horizon-mod check
+
+# 2. Descargar los jars Java fijados (Fabric Loader, ASM, SLF4J, Log4j2) a runtime/.
+python3 tools/fetch_jvm_libs.py
+
+# 3. Compilar el bridge Java y el mod Fabric de ejemplo.
+python3 tools/build_bridge.py
+python3 tools/build_example_mod.py
+
+# 4. Pruebas automáticas.
+python3 tools/test_bridge.py
+cargo test
+cargo fmt -- --check
+cargo clippy --all-targets -- -D warnings
+
+# 5. Construir y verificar el paquete nativo .hmod.
+cargo horizon-mod build
+cargo horizon-mod check target/horizon-mod/ferroloom.hmod
+```
+
+Resultados esperados:
+
+- `tools/test_bridge.py`: `All 4 bridge tests passed.`
+- `cargo test`: 17 tests pasan. El test de integración
+  `full_flow_with_example_mod_logs_and_shuts_down_cleanly` lanza la JVM real y necesita
+  los artefactos de los pasos 2–3 (`runtime/`, `build/bridge/ferroloom-bridge.jar`,
+  `examples/fabric-mod/build/ferroloom-example.jar`), por eso se ejecuta después de
+  compilarlos.
+- `cargo horizon-mod build`: `Built ./target/horizon-mod/ferroloom.hmod`.
+- `cargo horizon-mod check target/horizon-mod/ferroloom.hmod`: reporta
+  `ferroloom 0.1.0 (native-mod, format native-1/c666da0.../4b21053b..., for 26.3)`.
+
+Si las dependencias de Cargo ya están en caché, se puede añadir `--offline` a los
+comandos de Cargo.
+
+## Instalar en Horizon
+
+1. **Compilar e instalar el mod nativo** en la instancia. El comando compila el proyecto
+   plano (sin copia de staging) contra la versión de Horizon y publica un paquete
+   `native-c666da0-...` seleccionado para la instancia:
+
+   ```sh
+   horizon-launcher native-build . \
+     --instance <instancia> \
+     --version nightly-2026-12-20-c666da0 \
+     --trust-native-code --verbose
+   ```
+
+   Si la instancia ya juega la versión fijada, se puede omitir `--version`. El
+   `Cargo.lock` versionado ya existe; no hace falta `horizon-launcher native-lock` (si
+   se añadieran dependencias de registro habría que regenerarlo con `--update-lock`).
+
+2. **Instalar el runtime Java y el mod Fabric de ejemplo** en el directorio de juego de
+   la instancia. `horizon-launcher instance list` muestra el *game folder* de cada
+   instancia; pásalo como `--instance-dir`:
+
+   ```sh
+   horizon-launcher instance list
+   python3 tools/install_dev.py --instance-dir <game-dir>
+   ```
+
+   Esto copia `ferroloom-bridge.jar` y los jars de `runtime/` a
+   `<game-dir>/ferroloom/bridge/` y `ferroloom-example.jar` a
+   `<game-dir>/fabric-mods/`. El mod nativo busca esas rutas por defecto; los overrides
+   de desarrollo son `FERROLOOM_BRIDGE_DIR`, `FERROLOOM_FABRIC_MODS` y
+   `FERROLOOM_JAVA`.
+
+3. **Jugar y abrir/crear un mundo**:
+
+   ```sh
+   horizon-launcher play --instance <instancia>
+   ```
+
+   Al abrir un mundo, el servidor integrado dispara los hooks de volcado. En el
+   `latest.log` de la instancia (`horizon-launcher logs --lines 100` o el fichero
+   `logs/latest.log` correspondiente) deben aparecer líneas como:
+
+   ```text
+   [Server thread/INFO]: [ferroloom] mod discovered: ferroloom-example 1.0.0 (FerroLoom Example)
+   [Server thread/INFO]: [ferroloom] entrypoint begin: ferroloom-example stage=main class=dev.ferroloom.example.FerroLoomExample
+   [Server thread/INFO]: [ferroloom] ferroloom-example: FerroLoom example mod initialized (onInitialize)
+   [Server thread/INFO]: [ferroloom] entrypoint ok: ferroloom-example stage=main class=dev.ferroloom.example.FerroLoomExample
+   [Server thread/INFO]: [ferroloom] bridge ready (mods=1)
+   ```
+
+   Para crear un mundo nuevo directamente: `horizon-launcher play --instance
+   <instancia> --world <nombre-nuevo>`.
+
+## Verificación headless (opcional, para CI o pruebas sin ventana)
+
+Necesita recursos de Minecraft 26.3 preparados. Se pueden preparar desde una
+instalación de PrismLauncher/MultiMC o desde el launcher oficial con
+`horizon-prepare`, por ejemplo:
+
+```sh
+"$HORIZON_LAUNCHER_HOME/versions/nightly-2026-12-20-c666da0/horizon-prepare" \
+  --prepare --prism-dir <prism-dir> --output <resources>
+```
+
+Con el mod nativo ya instalado con `horizon-launcher native-build` (paso 1 de
+"Instalar en Horizon") y el runtime Java instalado en un `game-dir` scratch:
+
+```sh
+RUN=/tmp/ferroloom-headless
+mkdir -p "$RUN/home" "$RUN/game" "$RUN/player" \
+  "$RUN/xdg-data" "$RUN/xdg-config" "$RUN/xdg-cache"
+python3 tools/install_dev.py --instance-dir "$RUN/game"
+
+# Directorio de la versión nativa instalada por el launcher. El nombre exacto
+# (native-c666da0-...) lo imprime horizon-launcher native-build o se ve en
+# "$HORIZON_LAUNCHER_HOME/versions/".
+VERSION_DIR="$HORIZON_LAUNCHER_HOME/versions/<native-c666da0-...>"
+
+HORIZON_HOME="$RUN/home" HORIZON_NO_AUDIO=1 \
+XDG_DATA_HOME="$RUN/xdg-data" XDG_CONFIG_HOME="$RUN/xdg-config" \
+XDG_CACHE_HOME="$RUN/xdg-cache" \
+"$VERSION_DIR/horizon-client" \
+  --resources <resources> \
+  --home "$RUN/home" --game-dir "$RUN/game" --player-dir "$RUN/player" \
+  --headless --world FerroLoomTest --test-terrain --frames 900 --timeout-seconds 25
+
+grep '\[ferroloom\]' "$RUN/player/logs/latest.log"
+```
+
+Notas:
+
+- Usa un **nombre de mundo nuevo** en `--world` para la prueba headless; reutilizar un
+  mundo interrumpido puede impedir que abra.
+- El cliente headless con `--timeout-seconds` termina con código 1 y genera un crash
+  report en `player/crash-reports/`; es la limitación conocida. Antes de terminar debe
+  haber abierto el mundo y volcado las líneas de `[ferroloom]` en `latest.log`.
+- El crash report debe listar `Native Mods: ferroloom 0.1.0, horizon_inventory 0.1.0`.
+
+## Estructura del repositorio
+
+```text
+horizon-mod.toml        # manifiesto Horizon: id ferroloom, side both, pin c666da0 / 26.3
+Cargo.toml / Cargo.lock # mod nativo Rust mod-ferroloom
+src/                    # lib.rs, config.rs, ipc.rs, bridge.rs y tests Rust
+bridge/                 # bridge Java (protocolo NDJSON, launcher sin Knot/Mixin)
+examples/fabric-mod/    # mod Fabric de ejemplo (ferroloom-example)
+tools/                  # fetch_jvm_libs.py, build_*.py, test_bridge.py, install_dev.py
+tests/fixtures/         # fixtures Java usados por test_bridge.py
+docs/                   # notas de verificación por tarea (task-1..task-4)
+runtime/, build/, target/, .horizon/, examples/fabric-mod/build/  # generados/ignorados
+```
+
+Los checkouts de referencia del workspace de desarrollo (`horizon/`,
+`horizon-mod-template/`, `fabric-loader/`, `fabric-api/`) están ignorados por git y no
+forman parte del repo. En un clon limpio no existen; si se copian dentro de la raíz,
+`cargo horizon-mod` falla porque empaqueta el árbol plano completo, así que conviene
+mantenerlos fuera o compilar el mod en una carpeta plana aparte.

@@ -811,14 +811,19 @@ mod tests {
     }
 
     fn write_script(path: &Path, content: &str) {
-        std::fs::write(path, content).expect("write script");
+        // Write to a temporary file and rename after closing it, so a process
+        // spawned concurrently by another test cannot inherit a writable fd for
+        // the script and fail with ETXTBSY when executing it.
+        let temporary = path.with_extension("tmp");
+        std::fs::write(&temporary, content).expect("write script");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mut permissions = std::fs::metadata(path).unwrap().permissions();
+            let mut permissions = std::fs::metadata(&temporary).unwrap().permissions();
             permissions.set_mode(0o755);
-            std::fs::set_permissions(path, permissions).unwrap();
+            std::fs::set_permissions(&temporary, permissions).unwrap();
         }
+        std::fs::rename(&temporary, path).expect("install script");
     }
 
     fn fake_config(temp: &TempDir, java: PathBuf, bridge_dir: PathBuf) -> Config {

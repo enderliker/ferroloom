@@ -169,10 +169,12 @@ mod tests {
         std::fs::create_dir_all(&bridge_dir).unwrap();
         std::fs::write(bridge_dir.join("ferroloom-bridge.jar"), b"").unwrap();
         let java = temp.path().join("java");
-        std::fs::write(&java, b"#!/bin/sh\nIFS= read -r line\nexit 0\n").unwrap();
-        let mut permissions = std::fs::metadata(&java).unwrap().permissions();
+        let java_tmp = temp.path().join("java.tmp");
+        std::fs::write(&java_tmp, b"#!/bin/sh\nIFS= read -r line\nexit 0\n").unwrap();
+        let mut permissions = std::fs::metadata(&java_tmp).unwrap().permissions();
         permissions.set_mode(0o755);
-        std::fs::set_permissions(&java, permissions).unwrap();
+        std::fs::set_permissions(&java_tmp, permissions).unwrap();
+        std::fs::rename(&java_tmp, &java).unwrap();
 
         let mod_state = FerroLoom::default();
         let start = std::time::Instant::now();

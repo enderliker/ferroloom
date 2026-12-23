@@ -1,7 +1,7 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Tareas 1–4 completadas; supervisor Rust implementado y mensaje de `onInitialize` verificado en `latest.log` al abrir un mundo. En espera de revisión antes de la Tarea 5**.
-> El primer hito funciona de extremo a extremo en headless; la Tarea 5 (cierre documental y trabajo restante) queda pendiente.
+> Estado: **Tareas 1–5 completadas; primer hito cerrado.** El primer hito funciona de extremo a extremo en headless y los pasos desde cero están en `README.md` y verificados en un clon limpio.
+> Pendiente de revisión; el trabajo restante fuera del primer hito está listado en la sección 5.
 
 ## 1. Objetivo
 
@@ -249,13 +249,28 @@ Detalles de comportamiento fijados para la Tarea 4:
 - [x] Verificación en el juego con mundo nuevo `T4` headless: `latest.log` contiene descubrimiento, `entrypoint begin/ok` y el mensaje literal `[ferroloom] ferroloom-example: FerroLoom example mod initialized (onInitialize)`; crash report lista `Native Mods: ferroloom 0.1.0, horizon_inventory 0.1.0`.
 - [x] Documentado en [`docs/task-4.md`](docs/task-4.md).
 
-### Lo que falta (después de la Tarea 4)
+### Tarea 5 (completada — cierre del primer hito)
 
-- [ ] Tarea 5: README/guía final de compilación e instalación, pulir documentación y registrar trabajo restante (p. ej. cierre limpio del cliente headless, pruebas en juego de Java/bridge ausentes, soporte de más entrypoints/remapping).
+- [x] `README.md` con requisitos y pasos desde cero para compilar, probar, instalar y verificar en el juego (y variante headless), más alcance y limitaciones actuales.
+- [x] Pasos del README seguidos en un clon limpio sin checkouts de referencia, `runtime/`, `build/`, `target/` ni `.horizon/` (`<clon-limpio>`).
+- [x] Verificado que `cargo horizon-mod check`, `cargo horizon-mod build` y `cargo horizon-mod check target/horizon-mod/ferroloom.hmod` funcionan directamente en la raíz del clon limpio, sin copia de staging.
+- [x] Corregido un fallo intermitente de tests en el clon limpio: `ETXTBSY` ("Text file busy") al escribir scripts ejecutables mientras otros tests lanzaban procesos; los helpers de test ahora escriben a un temporal y renombran atómicamente. Sin cambios de lógica de producción ni del pin.
+- [x] Reejecutados en el clon limpio: `fetch_jvm_libs.py`, `build_bridge.py`, `build_example_mod.py`, `test_bridge.py` (4 tests), `cargo test` (17 tests), `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `horizon-mod build/check`, `horizon-launcher native-build .` (`native-c666da0-1958103b1dd3`) y prueba headless con mundo nuevo `T5Clean` (mensaje de `onInitialize` en `latest.log`).
+- [x] Documentado en [`docs/task-5.md`](docs/task-5.md).
+
+**Primer hito cerrado**: el mod nativo Rust supervisa el bridge Java, Fabric Loader valida y ejecuta `ferroloom-example`, y el mensaje de `onInitialize` aparece en `latest.log` al abrir un mundo, tanto desde el workspace como desde un clon limpio.
+
+Trabajo restante fuera del primer hito:
+
+- Cierre limpio real del cliente (GUI/headless) y prueba en juego de Java/bridge ausentes y JVM que falla (hoy cubiertos por tests Rust).
+- Entrypoints `client`/`server`, aviso explícito si un mod declara Mixin y soporte de más APIs de Fabric.
+- Clases de Minecraft, Fabric API real y remapeo de mods; servidor dedicado; sandbox de seguridad.
+- Distribución/instalación más cómoda del runtime Java y firma del `.hmod`.
+- Decidir si se sacan los checkouts de referencia de la raíz del workspace de desarrollo para poder ejecutar `cargo horizon-mod` allí sin staging (en un clon limpio ya funciona directo).
 
 ## 6. Cómo compilar y probar
 
-> Los comandos de las tareas 1–4 están verificados; los de la tarea 5 son el objetivo. Detalle en `docs/task-1.md`, `docs/task-2.md`, `docs/task-3.md` y `docs/task-4.md`.
+> Los comandos de las tareas 1–5 están verificados; detalle en `README.md` y en `docs/task-1.md` ... `docs/task-5.md`.
 
 ### Tarea 1: template base en Horizon (verificada)
 
@@ -374,17 +389,41 @@ Limitación conocida: el cliente headless con `--timeout-seconds` no cierra limp
 (genera crash report y exit 1); la apertura del mundo y el volcado a `latest.log` sí
 quedaron verificados, y tras el timeout no quedó ninguna JVM del bridge viva.
 
-### Tarea 5 (previsto)
+### Tarea 5: README y verificación en clon limpio (verificada)
+
+Pasos seguidos en `<clon-limpio>` (detalle e incidencias en
+[`docs/task-5.md`](docs/task-5.md)):
 
 ```sh
+cargo horizon-mod check
 python3 tools/fetch_jvm_libs.py
 python3 tools/build_bridge.py
 python3 tools/build_example_mod.py
 python3 tools/test_bridge.py
-python3 tools/install_dev.py --instance-dir <game-dir>
+cargo test
+cargo fmt -- --check
+cargo clippy --all-targets -- -D warnings
+cargo horizon-mod build
+cargo horizon-mod check target/horizon-mod/ferroloom.hmod
+horizon-launcher native-build . --instance horizon   --version nightly-2026-12-20-c666da0 --trust-native-code --verbose
+python3 tools/install_dev.py --instance-dir <run>/game
+# horizon-client ... --headless --world T5Clean --test-terrain --frames 900 --timeout-seconds 25
 ```
 
-Criterio de aceptación del hito: en `latest.log` hay una línea de descubrimiento del mod de ejemplo, otra de ejecución de su entrypoint `main` y el mensaje literal emitido por `onInitialize`. Si Java, el bridge o el jar faltan, el juego sigue arrancando y el log muestra un error de FerroLoom comprensible. **Verificado en la Tarea 4 para el camino feliz; los caminos de error están verificados en Rust.**
+Resultados: `All 4 bridge tests passed.`, 17 tests Rust, lints limpios, `.hmod`
+`ferroloom 0.1.0` (30497 bytes, SHA-256 `a3c4836849f23adbcb8821acde9101d0797c665a8a0bd79260797b35db7f903f`;
+la diferencia con el SHA de la Tarea 4 es solo por los cambios en helpers de test),
+instalación `native-c666da0-1958103b1dd3`, y en `player/logs/latest.log`:
+
+```text
+[02:30:24] [Server thread/INFO]: [ferroloom] mod discovered: ferroloom-example 1.0.0 (FerroLoom Example)
+[02:30:24] [Server thread/INFO]: [ferroloom] entrypoint begin: ferroloom-example stage=main class=dev.ferroloom.example.FerroLoomExample
+[02:30:24] [Server thread/INFO]: [ferroloom] ferroloom-example: FerroLoom example mod initialized (onInitialize)
+[02:30:24] [Server thread/INFO]: [ferroloom] entrypoint ok: ferroloom-example stage=main class=dev.ferroloom.example.FerroLoomExample
+[02:30:24] [Server thread/INFO]: [ferroloom] bridge ready (mods=1)
+```
+
+Criterio de aceptación del hito: en `latest.log` hay una línea de descubrimiento del mod de ejemplo, otra de ejecución de su entrypoint `main` y el mensaje literal emitido por `onInitialize`. Si Java, el bridge o el jar faltan, el juego sigue arrancando y el log muestra un error de FerroLoom comprensible. **Verificado en la Tarea 4 y de nuevo en el clon limpio de la Tarea 5 para el camino feliz; los caminos de error están verificados en Rust.**
 
 ## 7. Tareas y commits pequeños
 
@@ -395,9 +434,9 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 3. **Tarea 2 (completada, gate superado)**: `spike: standalone Fabric Loader without Knot` — prueba aislada; las APIs internas permiten Loader sin Knot ni Mixin, sin necesidad de alternativas.
 4. **Tarea 3 (completada)**: `feat(bridge): add JVM bridge and example Fabric mod` — bridge Java, mod de ejemplo y pruebas automáticas; sin supervisor Rust.
 5. **Tarea 4 (completada)**: `feat: supervise JVM bridge asynchronously from native mod` — mod nativo Rust, hilos de lectura concurrentes, buffer y hooks `console_log`, apagado con timeout y pruebas; verificado en `latest.log`.
-6. **Tarea 5**: `docs: record in-game verification and remaining work`.
+6. **Tarea 5 (completada)**: `docs: add README and close first milestone` — README desde cero, verificación en clon limpio, corrección del test `ETXTBSY` y limitaciones actualizadas.
 
-## 8. Riesgos y decisiones abiertas
+## 8. Riesgos, decisiones y limitaciones actuales
 
 - **Toolchain de Horizon (resuelto en Tarea 1)**: `cargo-horizon-mod` se reconstruyó desde `horizon/crates/cargo-horizon-mod`; el template fija `c666da0` (Minecraft 26.3) y ya verifica/compila sin cambios.
 - **Recursos de juego (resuelto en Tarea 1)**: se prepararon recursos reales de 26.3 con `horizon-prepare` en `/tmp/ferroloom/ferroloom-t1/resources`; no se tocó `~/.local/share/horizon`.
@@ -407,9 +446,19 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 - **Protocolo y apagado (Tarea 3)**: stdout es solo NDJSON; `System.out` se redirige a stderr antes de cargar mods. `shutdown` o EOF en stdin ejecuta `System.exit(0)` aunque queden hilos no daemon. Una excepción en `onInitialize` emite `error` (`ENTRYPOINT_FAILED`) sin `entrypoint_ok` ni `ready`, deja el bridge vivo esperando cierre y se registra en stderr. Verificado con `tools/test_bridge.py` (4 pruebas).
 - **Jars de terceros**: no se versionan; se descargan con versiones y SHA-256 fijados. Los mods Fabric y el bridge no viajan dentro del `.hmod`.
 - **Supervisor Rust (Tarea 4)**: `Hooks::register` lanza el hilo supervisor y retorna de inmediato; stdout/stderr se leen en hilos separados; logs van a un buffer acotado y se vuelcan con `console_log` desde `server_starting`/`server_started`/`server_tick`/`server_stopping`; los errores van también a stderr al instante. Java o bridge ausentes y JVM que falla no tumban el juego; si la JVM ignora `shutdown` durante 5 s se mata con `child.kill()` + `wait()`. `Drop` pide apagado y espera acotadamente.
-- **Empaquetado nativo en este workspace**: los checkouts de referencia ignorados en la raíz hacen que `cargo horizon-mod` falle si se ejecuta directamente sobre la raíz; en un clon limpio no existen y funciona directo. La verificación se hizo en copia plana de staging; detalle en `docs/task-4.md`.
-- **Limitación de pruebas headless**: las ejecuciones headless no cerraron limpiamente (el timeout genera crash report; la generación de spawn de un mundo nuevo tarda). La evidencia de carga, `console_log` y mensaje de `onInitialize` en `latest.log` es válida; el cierre ordenado real del cliente se verificará si se consigue una salida limpia en la Tarea 5.
+- **Empaquetado nativo (resuelto en clon limpio)**: en un clon limpio `cargo horizon-mod check/build` y `horizon-launcher native-build .` funcionan directamente sobre la raíz (verificado en Tarea 5). En el workspace de desarrollo, los checkouts de referencia ignorados en la raíz (`horizon/`, `horizon-mod-template/`, `fabric-loader/`, `fabric-api/`) hacen fallar el empaquetador si se ejecuta allí; para ese caso hay que usar una copia plana de staging o sacar los checkouts de la raíz.
+- **Limitaciones actuales del primer hito**:
+  - Solo se invoca el entrypoint `main` (`ModInitializer`); no se ejecutan entrypoints `client`/`server` ni Mixin. Un mod que declare `mixins` no los verá aplicados y el bridge todavía no emite un aviso específico por ello.
+  - Sin clases de Minecraft, Fabric API real ni remapeo: solo funcionan mods que usen APIs estables como `net.fabricmc.api.ModInitializer` y SLF4J.
+  - Sin servidor dedicado; el primer hito es lado cliente/servidor integrado de un mundo.
+  - Sin sandbox de seguridad: la JVM es un proceso local normal con acceso a ficheros y red.
+  - Los logs del bridge se vuelcan a `latest.log` solo desde hooks de servidor (`server_starting`, `server_started`, `server_tick`, `server_stopping`); si nunca se abre un mundo no aparecen en `latest.log`. El buffer es acotado (1024 líneas / 256 KiB, se descartan las más antiguas y se avisa al vaciar); los errores se escriben también a stderr de inmediato.
+  - Las ejecuciones headless con `--timeout-seconds` no cierran limpiamente (crash report y exit 1). La apertura del mundo y el mensaje de `onInitialize` en `latest.log` están verificados; el cierre ordenado real del cliente (GUI/headless) no se ha observado en una salida limpia. `Drop`/`shutdown` y el timeout de 5 s están cubiertos por tests Rust; tras el timeout headless no quedó ninguna JVM viva (EOF en los pipes).
+  - Java/bridge ausentes y JVM que falla están cubiertos por tests Rust (el juego no se cae), pero no se repitieron dentro del cliente headless.
+  - El `.hmod` no va firmado y el runtime Java/mods Fabric se instalan aparte; el launcher requiere `--trust-native-code` para el mod nativo.
+  - Requisitos de entorno: JDK 25, Python 3.10+, Rust con toolchain `1.99.1`, `cargo-horizon-mod` del pin y red para las descargas iniciales. `cargo test` necesita los artefactos Java construidos antes (orden del README).
+  - El empaquetado `.hmod` incluye el código fuente: cambios solo en tests cambian su SHA-256 aunque no cambie la lógica (Tarea 5: `a3c48368...` frente a `0a5f3d42...` de la Tarea 4). No se cambió el pin de Horizon en la Tarea 5.
 
 ## 9. Aprobación
 
-Arquitectura aprobada con los cambios de la sección 1. Tareas 1–4 completadas (incluido el addendum de logging de cliente); `side = "both"` aprobado, gate de Fabric Loader sin Knot superado, bridge Java con mod de ejemplo probado y mensaje de `onInitialize` verificado en `latest.log` al abrir un mundo. La Tarea 5 queda pendiente de revisión.
+Arquitectura aprobada con los cambios de la sección 1. Tareas 1–5 completadas: `side = "both"` aprobado, gate de Fabric Loader sin Knot superado, bridge Java con mod de ejemplo probado, mensaje de `onInitialize` verificado en `latest.log` al abrir un mundo y pasos desde cero verificados en un clon limpio. Primer hito cerrado; pendiente de revisión.
