@@ -10,7 +10,7 @@ Este repositorio contiene el **primer hito**:
 
 - Mod nativo Horizon `ferroloom` (`horizon-mod.toml`, `src/`), con `id = "ferroloom"` y
   `side = "both"`.
-- Bridge Java (`bridge/`) con protocolo NDJSON v3 por stdout, logs por stderr y cierre
+- Bridge Java (`bridge/`) con protocolo NDJSON v4 por stdout, logs por stderr y cierre
   por `shutdown`/EOF; API Java mínima `dev.ferroloom.api` para comandos y eventos de
   entrada/salida de jugadores.
 - Mod Fabric de ejemplo (`examples/fabric-mod/`) que registra el comando `/floom hello
@@ -25,9 +25,14 @@ Detalle de arquitectura, decisiones y verificaciones: [`PLAN.md`](PLAN.md) y
 
 - **Solo entrypoint `main`** (`net.fabricmc.api.ModInitializer`). Los entrypoints
   `client`/`server` y Mixin no se ejecutan.
-- **Sin clases de Minecraft, Fabric API real ni remapeo**: un mod que referencie clases
-  de Minecraft o de Fabric API no cargará. Un mod que declare Mixin no los verá
-  aplicados (el bridge todavía no emite un aviso específico).
+- **Sin soporte general de clases de Minecraft, Fabric API real ni remapeo**: por
+  defecto un mod que referencie clases de Minecraft o de Fabric API no cargará. Como
+  prueba de viabilidad (Tarea 9, sección 15 de `PLAN.md`), el bridge puede cargar en
+  solo lectura el jar local de Minecraft 26.3 y un adaptador mínimo de
+  `CommandRegistrationCallback` si se define `FERROLOOM_GAME_CLASSPATH`; usa
+  `tools/build_real_api_mod.py` y `tools/test_real_api.py`, y el ejemplo
+  `examples/real-api-mod/`. No es soporte completo: no hay Mixin, ni módulos reales de
+  Fabric API, ni contexto de jugador/mundo/servidor.
 - **Sin servidor dedicado**: el primer hito es lado cliente; el servidor integrado de un
   mundo es lo que dispara los hooks que vuelcan logs a `latest.log`.
 - **Sin sandbox de seguridad**: la JVM es un proceso local normal con acceso a ficheros
@@ -110,7 +115,7 @@ cargo horizon-mod check target/horizon-mod/ferroloom.hmod
 Resultados esperados:
 
 - `tools/test_bridge.py`: `All 8 bridge tests passed.`
-- `cargo test`: 36 tests pasan. Los tests de integración
+- `cargo test`: 38 tests pasan. Los tests de integración
   `full_flow_with_example_mod_logs_and_shuts_down_cleanly`,
   `full_flow_command_round_trip_with_example_mod` y
   `full_flow_player_join_event_before_ready_with_example_mod` lanzan la JVM real y

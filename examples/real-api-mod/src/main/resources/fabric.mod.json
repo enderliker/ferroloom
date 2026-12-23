@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "ferroloom-realapi",
+  "version": "1.0.0",
+  "name": "FerroLoom Real API Experiment",
+  "environment": "client",
+  "entrypoints": {
+    "main": ["dev.ferroloom.realapi.RealApiMod"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "*",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

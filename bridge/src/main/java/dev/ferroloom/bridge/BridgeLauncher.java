@@ -31,10 +31,14 @@ final class BridgeLauncher extends FabricLauncherBase {
     private final List<Path> classPath;
 
     BridgeLauncher(EnvType envType, GameProvider provider) {
+        this(envType, provider, BridgeLauncher.class.getClassLoader());
+    }
+
+    BridgeLauncher(EnvType envType, GameProvider provider, ClassLoader parent) {
         setProperties(new HashMap<>());
         this.envType = envType;
         this.provider = provider;
-        this.modClassLoader = new ModClassLoader(new URL[0], BridgeLauncher.class.getClassLoader());
+        this.modClassLoader = new ModClassLoader(new URL[0], parent);
         this.classPath = new ArrayList<>();
 
         String cp = System.getProperty("java.class.path", "");

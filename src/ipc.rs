@@ -12,8 +12,10 @@ pub const SHUTDOWN_COMMAND: &str = "{\"type\":\"shutdown\"}\n";
 pub const COMMAND_PROTOCOL_VERSION: u64 = 2;
 /// Protocol version that adds player join/leave events.
 pub const EVENT_PROTOCOL_VERSION: u64 = 3;
-/// Current bridge protocol version (commands + player events).
-pub const PROTOCOL_VERSION: u64 = 3;
+/// Protocol version that adds Fabric command registration announcements.
+pub const FABRIC_COMMAND_PROTOCOL_VERSION: u64 = 4;
+/// Current bridge protocol version (commands + player events + Fabric commands).
+pub const PROTOCOL_VERSION: u64 = 4;
 pub const MAX_COMMAND_BYTES: usize = 128;
 pub const MAX_ARGS_BYTES: usize = 1024;
 pub const MAX_ARGS_COUNT: usize = 32;
@@ -21,6 +23,7 @@ pub const MAX_PROTOCOL_LINE_BYTES: usize = 16 * 1024;
 pub const MAX_REPLY_BYTES: usize = 4096;
 pub const MAX_ERROR_BYTES: usize = 512;
 pub const MAX_PLAYER_NAME_BYTES: usize = 64;
+pub const MAX_FABRIC_COMMAND_NAME_BYTES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandResponse {
@@ -216,6 +219,16 @@ pub fn encode_command_request(id: u64, command: &str, args: &[String]) -> String
     out
 }
 
+/// Returns whether a root command literal announced by the bridge can be registered
+/// safely in Horizon's command tree.
+pub fn validate_fabric_command_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_FABRIC_COMMAND_NAME_BYTES
+        && name.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
+}
+
 fn push_json_string(out: &mut String, value: &str) {
     out.push('"');
     for ch in value.chars() {
@@ -307,6 +320,9 @@ pub enum Event {
     },
     CommandResponse(CommandResponse),
     EventResponse(EventResponse),
+    FabricCommands {
+        commands: Vec<String>,
+    },
     Unknown {
         kind: String,
     },
@@ -414,6 +430,9 @@ pub fn parse_event(line: &str) -> Result<Event, ParseError> {
                 }
             }
         }
+        "fabric_commands" => Event::FabricCommands {
+            commands: string_array_field(&object, "commands")?,
+        },
         other => Event::Unknown {
             kind: other.to_owned(),
         },
@@ -831,6 +850,13 @@ mod tests {
             }
         );
         assert_eq!(
+            parse_event(r#"{"type":"fabric_commands","commands":["saludo","floom_test"]}"#)
+                .unwrap(),
+            Event::FabricCommands {
+                commands: vec!["saludo".to_owned(), "floom_test".to_owned()],
+            }
+        );
+        assert_eq!(
             parse_event(r#"{"type":"future_event","x":true}"#).unwrap(),
             Event::Unknown {
                 kind: "future_event".to_owned()
@@ -1000,6 +1026,24 @@ mod tests {
                 .is_err()
         );
         assert!(parse_event(r#"{"type":"event_response","id":1,"status":"ok"}"#).is_err());
+        assert!(parse_event(r#"{"type":"fabric_commands","commands":"saludo"}"#).is_err());
+        assert!(parse_event(r#"{"type":"fabric_commands","commands":[1]}"#).is_err());
+    }
+
+    #[test]
+    fn validates_fabric_command_names() {
+        assert!(validate_fabric_command_name("saludo"));
+        assert!(validate_fabric_command_name("floom_test-2"));
+        assert!(!validate_fabric_command_name(""));
+        assert!(!validate_fabric_command_name("Saludo"));
+        assert!(!validate_fabric_command_name("saludo ahora"));
+        assert!(!validate_fabric_command_name(
+            "saludo
+"
+        ));
+        assert!(!validate_fabric_command_name(
+            &"a".repeat(MAX_FABRIC_COMMAND_NAME_BYTES + 1)
+        ));
     }
 
     #[test]

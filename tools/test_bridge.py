@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import shutil
 import subprocess
@@ -21,7 +22,7 @@ FIXTURES = ROOT / "tests" / "fixtures"
 
 
 class BridgeProcess:
-    def __init__(self, mods_dir: Path, game_dir: Path):
+    def __init__(self, mods_dir: Path, game_dir: Path, env: dict[str, str] | None = None):
         cmd = [
             tool("java"),
             "-cp",
@@ -35,6 +36,9 @@ class BridgeProcess:
             "client",
         ]
         self.stderr_file = tempfile.TemporaryFile(mode="w+b")
+        process_env = os.environ.copy()
+        if env:
+            process_env.update(env)
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -43,6 +47,7 @@ class BridgeProcess:
             text=True,
             encoding="utf-8",
             bufsize=1,
+            env=process_env,
         )
         self.lines: list[str] = []
         self.events: list[dict] = []
@@ -192,7 +197,7 @@ def test_stdout_protocol_only(tmp: Path, fixture_jars: dict[str, Path]) -> None:
 
     events = process.events
     assert events[0]["type"] == "hello"
-    assert events[0]["protocol"] == 3
+    assert events[0]["protocol"] == 4
     assert events[0]["fabricLoader"] == "0.20.1"
 
     discovered = {event["id"]: event for event in events if event["type"] == "mod_discovered"}

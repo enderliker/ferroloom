@@ -280,6 +280,22 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
     format!("{}...", &text[..end])
 }
 
+struct FabricCommandState {
+    names: Vec<String>,
+    refresh_pending: bool,
+    session_open: bool,
+}
+
+impl FabricCommandState {
+    fn new() -> Self {
+        Self {
+            names: Vec::new(),
+            refresh_pending: false,
+            session_open: false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct OutboundState {
     queue: VecDeque<String>,
@@ -414,6 +430,7 @@ pub struct BridgeRuntime {
     protocol: AtomicU64,
     commands: Mutex<CommandState>,
     events: Mutex<EventState>,
+    fabric_commands: Mutex<FabricCommandState>,
     control: Mutex<Option<Arc<ProcessControl>>>,
 }
 
@@ -433,6 +450,7 @@ impl BridgeRuntime {
             protocol: AtomicU64::new(0),
             commands: Mutex::new(CommandState::new()),
             events: Mutex::new(EventState::new()),
+            fabric_commands: Mutex::new(FabricCommandState::new()),
             control: Mutex::new(None),
         }
     }
@@ -564,6 +582,10 @@ impl BridgeRuntime {
             commands.pending.clear();
             commands.deliveries.clear();
         }
+        {
+            let mut fabric = lock(&self.fabric_commands);
+            fabric.session_open = true;
+        }
         let mut events = lock(&self.events);
         events.world_session = events.world_session.wrapping_add(1);
         events.session_open = true;
@@ -583,6 +605,11 @@ impl BridgeRuntime {
             commands.pending.clear();
             commands.deliveries.clear();
         }
+        {
+            let mut fabric = lock(&self.fabric_commands);
+            fabric.session_open = false;
+            fabric.refresh_pending = false;
+        }
         let mut events = lock(&self.events);
         events.session_open = false;
         events.pending.clear();
@@ -590,6 +617,72 @@ impl BridgeRuntime {
         events.pre_ready.clear();
         events.pre_ready_dropped = 0;
         events.player_sessions.clear();
+    }
+
+    /// Stores the root command literals announced by Fabric command registration
+    /// callbacks. Only safe single-word lowercase command names are accepted.
+    pub fn handle_fabric_commands(&self, commands: Vec<String>) {
+        let mut accepted = Vec::new();
+        let mut rejected = 0usize;
+        for raw in commands {
+            let (name, _) = ipc::normalize_reply_text(&raw, ipc::MAX_FABRIC_COMMAND_NAME_BYTES);
+            if !ipc::validate_fabric_command_name(&name) || name == "floom" {
+                rejected += 1;
+                continue;
+            }
+            if !accepted.contains(&name) {
+                accepted.push(name);
+            }
+        }
+        let mut state = lock(&self.fabric_commands);
+        let changed = state.names != accepted;
+        if changed {
+            state.names = accepted;
+            if state.session_open {
+                state.refresh_pending = true;
+            }
+        }
+        let names = state.names.clone();
+        drop(state);
+        self.push_log(
+            LogLevel::Info,
+            format!(
+                "fabric commands registered: {} ({} rejected)",
+                if names.is_empty() {
+                    "(none)".to_owned()
+                } else {
+                    names.join(", ")
+                },
+                rejected
+            ),
+        );
+    }
+
+    /// Snapshot of Fabric command names for `register_commands`.
+    pub fn fabric_command_names(&self) -> Vec<String> {
+        lock(&self.fabric_commands).names.clone()
+    }
+
+    pub fn is_fabric_command(&self, name: &str) -> bool {
+        lock(&self.fabric_commands)
+            .names
+            .iter()
+            .any(|candidate| candidate == name)
+    }
+
+    /// Returns true once per new command list when the bridge is ready and a world is
+    /// open; the server tick calls `host.commands().refresh_commands()` in that case.
+    pub fn take_fabric_commands_refresh(&self) -> bool {
+        if !self.is_ready() {
+            return false;
+        }
+        let mut state = lock(&self.fabric_commands);
+        if state.session_open && state.refresh_pending {
+            state.refresh_pending = false;
+            true
+        } else {
+            false
+        }
     }
 
     /// Checks whether a new command can be sent without waiting or detaching a reply handle.
@@ -1658,6 +1751,17 @@ fn handle_protocol_line(line: &str, runtime: &BridgeRuntime, protocol: &mut Prot
             }
             Event::CommandResponse(response) => runtime.handle_command_response(response),
             Event::EventResponse(response) => runtime.handle_event_response(response),
+            Event::FabricCommands { commands } => {
+                if runtime.protocol() >= ipc::FABRIC_COMMAND_PROTOCOL_VERSION {
+                    runtime.handle_fabric_commands(commands);
+                } else {
+                    runtime.push_log(
+                        LogLevel::Warn,
+                        "bridge protocol does not support Fabric commands; ignoring fabric_commands"
+                            .to_owned(),
+                    );
+                }
+            }
             Event::Unknown { kind } => {
                 runtime.push_log(LogLevel::Info, format!("bridge event: {kind}"));
             }
@@ -2167,6 +2271,47 @@ mod tests {
         assert_eq!(deliveries.len(), 1);
         assert_eq!(deliveries[0].text, "Hello, Ender!");
         finish_fake_bridge(&runtime, handle);
+    }
+
+    #[test]
+    fn fabric_commands_are_validated_and_refresh_waits_for_ready_and_session() {
+        let runtime = BridgeRuntime::new();
+        runtime.handle_fabric_commands(vec![
+            "saludo".to_owned(),
+            "Bad Name".to_owned(),
+            "floom".to_owned(),
+            "saludo".to_owned(),
+        ]);
+        assert_eq!(runtime.fabric_command_names(), vec!["saludo".to_owned()]);
+        assert!(runtime.is_fabric_command("saludo"));
+        assert!(!runtime.is_fabric_command("floom"));
+        assert!(!runtime.is_fabric_command("Saludo"));
+
+        runtime.begin_server_session();
+        assert!(
+            !runtime.take_fabric_commands_refresh(),
+            "must wait for bridge ready"
+        );
+        runtime.set_state(BridgeState::Ready);
+        assert!(
+            !runtime.take_fabric_commands_refresh(),
+            "no refresh is pending when names arrived before the world opened"
+        );
+
+        runtime.handle_fabric_commands(vec!["saludo".to_owned(), "otro".to_owned()]);
+        assert!(runtime.take_fabric_commands_refresh());
+        assert!(!runtime.take_fabric_commands_refresh());
+        assert_eq!(
+            runtime.fabric_command_names(),
+            vec!["saludo".to_owned(), "otro".to_owned()]
+        );
+
+        runtime.handle_fabric_commands(vec!["tercero".to_owned()]);
+        runtime.end_server_session();
+        assert!(!runtime.take_fabric_commands_refresh());
+        runtime.begin_server_session();
+        assert!(!runtime.take_fabric_commands_refresh());
+        assert_eq!(runtime.fabric_command_names(), vec!["tercero".to_owned()]);
     }
 
     #[test]

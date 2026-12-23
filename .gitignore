@@ -12,6 +12,7 @@
 /build/
 /runtime/
 /examples/fabric-mod/build/
+/examples/real-api-mod/build/
 
 # Caché de Python
 __pycache__/

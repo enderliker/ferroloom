@@ -62,6 +62,21 @@ final class Protocol {
         emit("{\"type\":\"ready\",\"mods\":" + mods + "}");
     }
 
+    void fabricCommands(List<String> commands) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"type\":\"fabric_commands\",\"commands\":[");
+        boolean first = true;
+        for (String command : commands) {
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            sb.append(Json.quote(command));
+        }
+        sb.append("]}");
+        emit(sb.toString());
+    }
+
     void commandResponseOk(long id, String text, boolean truncated) {
         emit("{\"type\":\"command_response\",\"id\":" + id
                 + ",\"status\":\"ok\",\"text\":" + Json.quote(text)

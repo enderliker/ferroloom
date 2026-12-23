@@ -148,8 +148,37 @@ impl FerroLoom {
     }
 
     fn handle_command(&self, host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> Flow {
-        if event.command.literals.first().map(String::as_str) != Some("floom") {
+        let Some(first_literal) = event.command.literals.first().map(String::as_str) else {
             return Flow::Continue;
+        };
+        if first_literal != "floom" {
+            let Some(runtime) = self.runtime.get() else {
+                return Flow::Continue;
+            };
+            if !runtime.is_fabric_command(first_literal) {
+                return Flow::Continue;
+            }
+            let fail = |host: &mut dyn ServerHost, message: &str| {
+                let _ = host.commands().failure(Text::literal(message.to_owned()));
+                Flow::Cancel
+            };
+            if !matches!(event.source, CommandSource::Player { .. }) {
+                return fail(host, "[FerroLoom] solo disponible para jugadores");
+            }
+            if let Err(error) = runtime.command_acceptance() {
+                return fail(host, error.user_message());
+            }
+            let command = first_literal.to_owned();
+            if let Err(error) = ipc::validate_command_request(&command, &[]) {
+                return fail(host, &format!("[FerroLoom] {error}"));
+            }
+            let Some(handle) = host.commands().detach_reply() else {
+                return fail(host, "[FerroLoom] no disponible");
+            };
+            return match runtime.submit_command(handle, &command, &[]) {
+                Ok(_) => Flow::Cancel,
+                Err(error) => fail(host, error.user_message()),
+            };
         }
         let fail = |host: &mut dyn ServerHost, message: &str| {
             let _ = host.commands().failure(Text::literal(message.to_owned()));
@@ -238,6 +267,11 @@ impl Hooks for FerroLoom {
         event
             .commands
             .push(Command::new("floom <name:word> <args:text>"));
+        if let Some(runtime) = self.runtime.get() {
+            for name in runtime.fabric_command_names() {
+                event.commands.push(Command::new(&name));
+            }
+        }
     }
 
     fn run_mod_command(
@@ -268,6 +302,15 @@ impl Hooks for FerroLoom {
     }
 
     fn server_tick(&self, host: &mut dyn ServerHost, _event: &mut ServerTickEvent<'_>) {
+        if let Some(runtime) = self.runtime.get()
+            && runtime.take_fabric_commands_refresh()
+        {
+            host.commands().refresh_commands();
+            runtime.push_log(
+                LogLevel::Info,
+                "requested command tree refresh for Fabric commands".to_owned(),
+            );
+        }
         self.flush_logs(host);
         self.drain_command_deliveries(host);
         self.drain_event_deliveries(host);

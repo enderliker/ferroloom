@@ -1,6 +1,6 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). **Tarea 8 completada**: eventos de entrada/salida de jugadores con protocolo v3, `playerSession`, API Java de eventos, saludo de `ferroloom-example` y verificación en juego (sección 14). No se ha implementado la carga de clases de Minecraft ni integrado Log Cleaner en el flujo normal de instalación; pendiente decidir el comportamiento de su configuración.
+> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). **Tarea 8 completada**: eventos de entrada/salida de jugadores con protocolo v3, `playerSession`, API Java de eventos, saludo de `ferroloom-example` y verificación en juego (sección 14). **Tarea 9 completada (prueba de viabilidad)**: mod de ejemplo con APIs estándar de Fabric (`CommandRegistrationCallback`, Brigadier y `Component`, sin `dev.ferroloom.api`) ejecutando `/saludo` en el chat de Horizon mediante el jar local de Minecraft 26.3 en solo lectura + adaptadores mínimos; protocolo v4 (sección 15). Sigue sin integrarse Log Cleaner en el flujo normal de instalación ni existir soporte general de Minecraft/Fabric API/Mixin.
 
 ## 1. Objetivo
 
@@ -456,6 +456,7 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 7. **Tarea 6 (completada)**: `fix: pin bridge JVM cwd and verify Log Cleaner in game` — `current_dir` al `instance_dir`, test Rust y verificación de Log Cleaner dentro del juego en instancia temporal.
 8. **Tarea 7 (completada)**: `feat: add Horizon command bridge and Java command API` — protocolo v2, API Java mínima, comando `/floom <nombre> [argumentos]`, pruebas y verificación de `/floom hello Ender` en instancia temporal (sección 13).
 9. **Tarea 8 (completada)**: `feat: add player join/leave events for Java mods` — protocolo v3, `playerSession`, API Java `FerroLoomEvents`, cola pre-ready con conteo de descartes, handler de eventos colgado aislado de comandos, saludo de `ferroloom-example`, pruebas y verificación en juego (sección 14).
+10. **Tarea 9 (completada, prueba de viabilidad)**: `spike: prove Fabric API command path with local Minecraft classes` — comparación de caminos (jar local + adaptadores frente a shims propios), protocolo v4 con `fabric_commands`, comando `/saludo` con `CommandRegistrationCallback`/Brigadier/`Component` sin `dev.ferroloom.api`, pruebas de bridge y verificación en juego temporal (sección 15).
 
 ## 8. Riesgos, decisiones y limitaciones actuales
 
@@ -1639,3 +1640,181 @@ Resultados ejecutados:
   `instances.json`, `run-test.sh` y README apuntando a esa versión; bridge y
   `ferroloom-example.jar` nuevos copiados a la instancia (sin Log Cleaner). El proceso
   de juego que estaba abierto con la versión anterior no se mató ni se tocó su mundo.
+
+
+## 15. Tarea 9: prueba de viabilidad con APIs reales de Fabric
+
+Fecha: 2026-12-23. Objetivo: un mod propio que use las APIs estándar de Fabric
+(`CommandRegistrationCallback`, Brigadier y `Component`), **sin ningún import de
+`dev.ferroloom.api`**, que registre `/saludo` y responda en el chat de Horizon. Es una
+prueba de viabilidad, no la función definitiva. No se cambió el pin de Horizon
+(`c666da0`); los jars de Minecraft solo se leyeron de la instalación local
+(`~/.local/share/PrismLauncher/...`) en tiempo de compilación y ejecución, nunca se
+copiaron al repo, al `.hmod`, a `runtime/` ni a `build/`.
+
+### 15.1 Comparación de los dos caminos
+
+| | Camino A: jar local de Minecraft + adaptadores | Camino B: implementaciones propias mínimas |
+|---|---|---|
+| Clases de Minecraft/Brigadier | Reales del jar cliente 26.3 y sus librerías locales (Brigadier 1.3.11, Gson, Guava, DFU, etc.), cargadas en un `URLClassLoader` hijo en solo lectura | Reescritura propia de cada clase/método necesario (`Component`, `Commands`, `CommandSourceStack`, `CommandDispatcher`, `LiteralArgumentBuilder`, `CommandContext`, etc.) |
+| Fabric API | Adaptador propio mínimo de `net.fabricmc.fabric.api.event.Event`/`EventFactory` y `CommandRegistrationCallback` con las mismas firmas públicas; el evento se dispara desde el bridge (no hay Mixin) | Hay que reescribir también esas clases |
+| Ventaja principal | Firmas y comportamiento de `Component`, Brigadier y `Commands` coinciden con los mods reales; no hay que mantener una copia de la API de Minecraft | No depende de tener Minecraft instalado; sin `Bootstrap`, sin warnings ni coste de arranque; control total del subconjunto |
+| Coste observado/estimado | Para este caso: 3 clases adaptadoras de Fabric API + 1 interfaz de bridge + 1 adaptador de ejecución (`FabricCommandAdapter`). Cada clase de Minecraft adicional ya está en el jar; lo caro es dar contexto real (servidor/jugador/mundo/registros) o adaptar módulos de Fabric API | Para este caso harían falta del orden de 25–35 clases/interfaces mínimas solo para `literal().executes(...)`, `sendSuccess` y `Component.literal().getString()`. Cada argumento de Brigadier, método de `CommandSourceStack`, `Component` con estilos/traducciones o clase de Minecraft usada por un mod añade shims a mano y puede romper el binario si cambia una firma |
+| Riesgos | `Bootstrap.bootStrap()` necesario antes de tocar `Commands` (~6–7 s observados); clases de Minecraft pueden pedir recursos/registros/contexto de servidor; objetos reales de jugador/mundo no existen dentro de la JVM | Los mods reales fallarán con `NoClassDefFoundError`/`NoSuchMethodError` en cuanto usen algo no reimplementado; el esfuerzo crece con cada mod/API |
+| Veredicto | **Recomendado** para la capa Fabric de FerroLoom: cobertura de firmas casi completa con coste bajo por clase, y el adaptador se aísla en un classloader hijo | Útil solo como atajo para APIs muy concretas sin Minecraft local; no escala a mods reales |
+
+### 15.2 Experimento implementado (camino A)
+
+- `examples/real-api-mod/src/main/java/dev/ferroloom/realapi/RealApiMod.java`:
+  mod estándar que declara `CommandRegistrationCallback.EVENT.register(...)`, registra
+  `Commands.literal("saludo").executes(...)`, responde con
+  `source.sendSuccess(() -> Component.literal("¡Hola desde Fabric real!"), false)` y
+  devuelve `Command.SINGLE_SUCCESS`. Su `fabric.mod.json` declara `depends.fabric-api`.
+  No importa nada de `dev.ferroloom.api`; además se compila **sin** el jar del bridge en
+  el classpath del mod.
+- `examples/real-api-mod/adapter/src/`: adaptadores propios mínimos de
+  `Event`/`EventFactory`/`CommandRegistrationCallback` (mismo paquete y firma que
+  Fabric API) y `FabricCommandAdapter`, que:
+  - llama a `SharedConstants.tryDetectVersion()` + `Bootstrap.bootStrap()` (clases
+    reales del jar local) antes de cargar mods;
+  - crea un `CommandDispatcher<CommandSourceStack>` real, dispara
+    `CommandRegistrationCallback.EVENT` con `Commands.CommandSelection.INTEGRATED` y
+    devuelve los literales raíz registrados;
+  - ejecuta la línea con el Brigadier real y captura mensajes con un `CommandSource`
+    falso + `CommandSourceStack` real construido con nivel/mundo/servidor `null` y un
+    `Component.literal("ferroloom")` como nombre.
+- `tools/build_real_api_mod.py`: descubre/lee el `version JSON`, el jar cliente y las
+  librerías de la instalación local (por defecto PrismLauncher 26.3; overrides
+  `FERROLOOM_MINECRAFT_VERSION_JSON`, `FERROLOOM_MINECRAFT_LIBRARIES`,
+  `FERROLOOM_MINECRAFT_JAR` o `FERROLOOM_MINECRAFT_CLASSPATH`). Compila solo código
+  propio y escribe `build/real-api-mod/game-classpath.txt` (rutas absolutas a los jars
+  locales + nuestro adaptador); no copia clases/jars de Minecraft.
+- Bridge Java:
+  - lee `FERROLOOM_GAME_CLASSPATH` y crea un `URLClassLoader` hijo para Minecraft +
+    librerías + adaptador; el classloader de mods pasa a tenerlo como padre, así el
+    bridge no carga clases de Minecraft en su propio classloader;
+  - carga `FabricCommandAdapter` por reflexión, llama a `bootstrap()` antes de
+    entrypoints y a `initializeCommands()` antes de `ready`;
+  - solo cuando el adaptador está activo añade un mod incorporado `fabric-api`
+    `0.0.0-ferroloom-adapter` para satisfacer `depends.fabric-api` (no implementa los
+    módulos de Fabric API);
+  - protocolo v4: nuevo evento `fabric_commands` con los literales raíz;
+  - `command_request` busca primero en el dispatcher Fabric (por literal raíz) y
+    responde con los mensajes capturados; el camino `dev.ferroloom.api` existente sigue
+    intacto.
+- Rust:
+  - `ipc.rs`: `PROTOCOL_VERSION = 4`, `FABRIC_COMMAND_PROTOCOL_VERSION = 4`, parseo de
+    `fabric_commands` y validación de nombres de comando raíz (minúsculas, `[a-z0-9_-]`,
+    máx. 64 bytes, se rechaza `floom`).
+  - `bridge.rs`: guarda los nombres anunciados y marca `refresh_pending` si el mundo ya
+    está abierto; `take_fabric_commands_refresh()` solo los dispara cuando el bridge
+    está `Ready` y hay sesión de servidor abierta.
+  - `lib.rs`: `register_commands` añade un `Command::new(nombre)` por comando Fabric;
+    `run_mod_command` reenvía esos literales por el mismo protocolo de comando; en
+    `server_tick` llama a `host.commands().refresh_commands()` cuando llegan comandos
+    nuevos con el mundo abierto, para reconstruir el árbol de Horizon y enviarlo a los
+    jugadores.
+
+### 15.3 Qué funcionó y qué no
+
+Funcionó:
+
+- Compilación del mod sin el jar del bridge (solo jar local de Minecraft + librerías +
+  adaptador Fabric) y ejecución del mismo con Fabric Loader sin Knot/Mixin.
+- `python3 tools/test_real_api.py`: el bridge emite `hello protocol=4`,
+  `mod_discovered`, `entrypoint_ok`, `fabric_commands:["saludo"]`, `ready`; dos
+  `command_request` de `saludo` responden `ok` con `¡Hola desde Fabric real!` y el
+  proceso sale con código 0.
+- Verificación en juego headless en `/tmp/ferroloom/ferroloom-t9/run2` (mundo nuevo
+  `T9RealApi2`, native `native-c666da0-45d9c562bff8`, sin tocar instancias ni mundos
+  reales):
+  - `command-output2.jsonl`: `{"cmd":"/saludo","messages":[],"results":[[true,1]]}`.
+  - `player/logs/latest.log`: `bridge hello: protocol=4`, `fabric commands registered:
+    saludo (0 rejected)`, `bridge ready (mods=1)`, `requested command tree refresh for
+    Fabric commands` y `[Render thread/INFO]: [CHAT] ¡Hola desde Fabric real!`.
+  - Salida del cliente headless con código 0; no quedó ningún proceso
+    `dev.ferroloom.bridge.Main` vivo.
+- Pruebas: `python3 tools/test_bridge.py` (8 tests, protocolo 4),
+  `python3 tools/test_real_api.py`, `cargo test --offline` (38 tests),
+  `cargo fmt -- --check` y `cargo clippy --offline --all-targets -- -D warnings`
+  limpios.
+
+No funcionó / problemas observados:
+
+- En el primer intento en juego (`run1`) el script de comandos terminó a los 6 s y el
+  bridge aún no estaba listo: `Bootstrap.bootStrap()` tarda ~6,7 s y el arranque
+  completo del adaptador ~7,3 s (medido fuera del juego). `/saludo` dio
+  `Unknown or incomplete command` porque el comando aún no se había refrescado; no es
+  un fallo de la ruta, sino de la ventana de arranque. Con 12 s de espera (`run2`)
+  funcionó. Si se adopta, habrá que ocultar/avisar comandos hasta `fabric_commands` o
+  asumir el retraso.
+- Cargar `Commands` antes de `Bootstrap.bootStrap()` falla con
+  `ExceptionInInitializerError: Not bootstrapped (called from registry
+  minecraft:game_event)` y deja `BuiltInRegistries` inservible en ese proceso; hay que
+  bootstrapear antes de que cualquier mod toque clases de comandos.
+- El bootstrap de Minecraft imprime warnings de `sun.misc.Unsafe`/JOML a stderr, que el
+  bridge reenvía como líneas `bridge: WARNING...` a `latest.log`; además cambia
+  `System.err` de la JVM, de modo que el mensaje de apagado del bridge sale con el
+  formato de `net.minecraft.server.LoggedPrintStream`. El protocolo stdout sigue limpio.
+- El `CommandSourceStack` real se construye con jugador/mundo/servidor/permissions
+  `null`. Solo funcionan mensajes capturados por `sendSuccess`/`sendFailure`/
+  `sendSystemMessage`; cualquier handler que llame a `getPlayer()`, `getServer()`,
+  `getLevel()`, registros, inventario, etc. fallará o necesitará un contexto real que
+  no tenemos.
+- Los callbacks se disparan una sola vez a mano (no hay Mixin en `Commands`) y la
+  ejecución del comando corre en el pool de comandos del bridge (hilo distinto del
+  servidor de Horizon). Solo es seguro para lógica pura de mensajes.
+- No se cargó el jar real de Fabric API: `fabric-api` local de PrismLauncher es 26.4.1
+  (no 26.3) y su implementación depende de Mixin. `CommandRegistrationCallback` es un
+  adaptador nuestro con la firma pública real; `Component`, Brigadier, `Commands` y
+  `CommandSourceStack` sí son clases reales del jar local 26.3.
+- Solo se anuncian literales raíz: `/saludo` funciona, pero argumentos/subcomandos no
+  se reflejan en el árbol de Horizon (el parseo de Horizon rechazaría argumentos antes
+  de llegar al dispatcher); además no hay gestión de colisiones con comandos vanilla
+  (solo se filtra `floom` y nombres inválidos).
+
+### 15.4 Coste de cubrir más API y tipos de mods que no funcionarán
+
+Coste previsible por camino:
+
+- **Camino A (recomendado)**:
+  - Otra clase/método de Minecraft o Brigadier que el mod use: normalmente ya está en
+    el jar local; si el método solo consulta datos simples puede funcionar tal cual. Lo
+    que hay que construir es el **contexto** que espera: `ServerPlayer`/`CommandSource`
+    real con identidad, permisos, mundo, entidades, inventario, registros, chat,
+    networking. Dar eso exige o bien reimplementar/adaptar objetos de juego en la JVM
+    o bien enrutar operaciones a Horizon por protocolo; es mucho más que un stub de
+    clase.
+  - Otros callbacks/módulos de Fabric API: cada evento simple (p. ej. otro callback de
+    registro) es un adaptador pequeño disparado desde el bridge; eventos que en Fabric
+    API dependen de Mixin (la mayoría de hooks de juego, red, registros, contenido)
+    requieren detectar el momento equivalente en Horizon y volver a emitirlos. Los
+    módulos de Fabric API reales no cargan sin resolver antes su dependencia de Mixin y
+    su versión de Minecraft.
+  - Mixin/transformación de bytecode de mods o de clases de Minecraft: no está
+    soportado y es un salto grande (haría falta un transformador tipo Knot/Mixin).
+  - El coste fijo (~7 s de bootstrap y consumo de memoria de las librerías de
+    Minecraft) se paga aunque el mod solo use comandos; habría que medir y optimizar
+    (bootstrapear de forma perezosa, quizá cargando solo clases necesarias).
+- **Camino B**: cada clase/método usado por un mod hay que implementarlo y mantenerlo;
+  para un caso trivial son decenas de clases y para un mod real la superficie crece sin
+  techo. No compensa salvo para APIs muy acotadas sin jar local.
+
+Tipos de mods que no podrán funcionar con este enfoque tal como está:
+
+- Mods con Mixin o transformadores de bytecode, o que dependan de módulos reales de
+  Fabric API implementados con Mixin.
+- Mods de contenido/juego que necesiten servidor, mundo, jugadores, entidades, bloques,
+  items, recetas, registros, data packs, redes o tick real de Minecraft.
+- Mods de cliente/renderizado/UI/input/sonido/recursos (no hay cliente Minecraft en la
+  JVM y no se ejecutan entrypoints `client`).
+- Mods que ejecuten lógica de juego en el hilo del servidor o que asuman las garantías
+  de thread-safety de Minecraft (aquí los comandos corren en el pool del bridge).
+- Mods con comandos con argumentos/subcomandos o permisos/selectores que dependan del
+  árbol de Brigadier de Minecraft/Horizon más allá de un literal raíz.
+- Mods que requieran remapeo de nombres (en 26.3 el jar local está desobfuscado y los
+  mods 26.3 inspeccionados usan esos nombres; otras versiones sí necesitarían remapeo)
+  o librerías nativas no presentes.
+- Mods que necesiten el `fabric-api` real en tiempo de ejecución: hoy el id
+  `fabric-api` es solo un mod incorporado de compatibilidad de dependencias; las clases
+  de Fabric API que no sean las adaptadas no existen.

@@ -1,8 +1,10 @@
 package dev.ferroloom.bridge;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 
 import net.fabricmc.loader.api.metadata.ModMetadata;
@@ -22,10 +24,16 @@ final class BridgeGameProvider implements GameProvider {
     static final String GAME_VERSION = "26.3";
 
     private final Path gameDir;
+    private final boolean fabricApiAdapter;
     private final Arguments arguments = new Arguments();
 
     BridgeGameProvider(Path gameDir) {
+        this(gameDir, false);
+    }
+
+    BridgeGameProvider(Path gameDir, boolean fabricApiAdapter) {
         this.gameDir = gameDir;
+        this.fabricApiAdapter = fabricApiAdapter;
     }
 
     @Override
@@ -50,10 +58,18 @@ final class BridgeGameProvider implements GameProvider {
 
     @Override
     public Collection<BuiltinMod> getBuiltinMods() {
+        List<BuiltinMod> mods = new ArrayList<>();
         ModMetadata metadata = new BuiltinModMetadata.Builder(GAME_ID, GAME_VERSION)
                 .setName(GAME_NAME)
                 .build();
-        return Collections.singletonList(new BuiltinMod(Collections.singletonList(gameDir), metadata));
+        mods.add(new BuiltinMod(Collections.singletonList(gameDir), metadata));
+        if (fabricApiAdapter) {
+            ModMetadata fabricApi = new BuiltinModMetadata.Builder("fabric-api", "0.0.0-ferroloom-adapter")
+                    .setName("Fabric API (FerroLoom adapter)")
+                    .build();
+            mods.add(new BuiltinMod(Collections.singletonList(gameDir), fabricApi));
+        }
+        return mods;
     }
 
     @Override

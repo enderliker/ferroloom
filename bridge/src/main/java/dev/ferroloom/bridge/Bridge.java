@@ -14,12 +14,17 @@ import dev.ferroloom.api.internal.Registry;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.math.BigInteger;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -53,7 +58,9 @@ import org.slf4j.LoggerFactory;
  */
 final class Bridge {
     static final String BRIDGE_VERSION = "0.1.0";
-    static final int PROTOCOL_VERSION = 3;
+    static final int PROTOCOL_VERSION = 4;
+    static final String GAME_CLASSPATH_ENV = "FERROLOOM_GAME_CLASSPATH";
+    static final String FABRIC_ADAPTER_CLASS = "dev.ferroloom.realapi.adapter.FabricCommandAdapter";
     private static final String ENTRYPOINT_STAGE = "main";
     private static final int MAX_PROTOCOL_LINE_BYTES = 16 * 1024;
     private static final int MAX_ARGS_BYTES = 1024;
@@ -70,6 +77,7 @@ final class Bridge {
     private final BridgeOptions options;
     private final Protocol protocol;
     private final Logger logger;
+    private FabricCommandBridge fabricCommandBridge;
     private final AtomicBoolean shuttingDown = new AtomicBoolean(false);
     private final AtomicBoolean ready = new AtomicBoolean(false);
     private final ThreadPoolExecutor commandPool = new ThreadPoolExecutor(
@@ -107,17 +115,26 @@ final class Bridge {
         Log.init(new BridgeLogHandler(System.err));
         Log.configureBuiltin(false, false);
 
-        BridgeGameProvider provider = new BridgeGameProvider(options.gameDir);
-        BridgeLauncher launcher = new BridgeLauncher(options.envType, provider);
-        Thread.currentThread().setContextClassLoader(launcher.getTargetClassLoader());
-        FabricLoaderImpl loader = FabricLoaderImpl.INSTANCE;
-
         protocol.hello(BRIDGE_VERSION, System.getProperty("java.version"), FabricLoaderImpl.VERSION);
         startStdinListener();
 
         try {
             Files.createDirectories(options.gameDir);
             System.setProperty("fabric.modsFolder", options.modsDir.toString());
+            ClassLoader gameClassLoader = createGameClassLoader();
+            if (gameClassLoader != null) {
+                Class<?> adapterClass = Class.forName(FABRIC_ADAPTER_CLASS, true, gameClassLoader);
+                fabricCommandBridge = (FabricCommandBridge) adapterClass.getDeclaredConstructor().newInstance();
+                fabricCommandBridge.bootstrap();
+                logger.info("Fabric command adapter active ({})", FABRIC_ADAPTER_CLASS);
+            }
+            BridgeGameProvider provider = new BridgeGameProvider(options.gameDir, fabricCommandBridge != null);
+            BridgeLauncher launcher = new BridgeLauncher(
+                    options.envType,
+                    provider,
+                    gameClassLoader != null ? gameClassLoader : Bridge.class.getClassLoader());
+            Thread.currentThread().setContextClassLoader(launcher.getTargetClassLoader());
+            FabricLoaderImpl loader = FabricLoaderImpl.INSTANCE;
             loader.setGameProvider(provider);
             provider.initialize(launcher);
             loader.load();
@@ -174,11 +191,51 @@ final class Bridge {
             }
         }
 
+        if (!failed && fabricCommandBridge != null) {
+            try {
+                List<String> commands = fabricCommandBridge.initializeCommands();
+                protocol.fabricCommands(commands);
+                logger.info("Fabric command registration callbacks registered {} root command(s)", commands.size());
+            } catch (Throwable t) {
+                failed = true;
+                String message = describe(t);
+                logger.error("Fabric command registration callbacks failed: {}", message, t);
+                protocol.error("FABRIC_API_FAILED", message, null, null, null);
+            }
+        }
+
         if (!failed) {
             Registry.freeze();
             ready.set(true);
             protocol.ready(userMods.size());
         }
+    }
+
+    private static ClassLoader createGameClassLoader() {
+        String classpath = System.getenv(GAME_CLASSPATH_ENV);
+        if (classpath == null || classpath.isBlank()) {
+            return null;
+        }
+        List<URL> urls = new ArrayList<>();
+        for (String entry : classpath.split(File.pathSeparator)) {
+            if (entry.isBlank()) {
+                continue;
+            }
+            Path path = Paths.get(entry).toAbsolutePath().normalize();
+            if (!Files.exists(path)) {
+                throw new IllegalArgumentException(
+                        GAME_CLASSPATH_ENV + " entry does not exist: " + path);
+            }
+            try {
+                urls.add(path.toUri().toURL());
+            } catch (IOException e) {
+                throw new RuntimeException("Invalid classpath entry " + path, e);
+            }
+        }
+        if (urls.isEmpty()) {
+            return null;
+        }
+        return new URLClassLoader(urls.toArray(URL[]::new), Bridge.class.getClassLoader());
     }
 
     private static boolean isUserMod(ModContainer mod) {
@@ -358,9 +415,19 @@ final class Bridge {
             protocol.commandResponseError(id, "NOT_READY", "bridge is not ready");
             return;
         }
-        CommandHandler handler = Registry.lookup(command);
-        if (handler == null) {
+        boolean fabricCommand = fabricCommandBridge != null
+                && fabricCommandBridge.hasCommand(command);
+        CommandHandler handler = fabricCommand ? null : Registry.lookup(command);
+        if (!fabricCommand && handler == null) {
             protocol.commandResponseError(id, "UNKNOWN_COMMAND", "no handler registered for " + command);
+            return;
+        }
+        if (fabricCommand) {
+            try {
+                commandPool.execute(() -> executeFabricCommand(id, command, args));
+            } catch (RejectedExecutionException e) {
+                protocol.commandResponseError(id, "BUSY", "handler pool and queue are full");
+            }
             return;
         }
         CommandRequest request = new CommandRequest(id, command, args);
@@ -368,6 +435,33 @@ final class Bridge {
             commandPool.execute(() -> executeCommand(handler, request));
         } catch (RejectedExecutionException e) {
             protocol.commandResponseError(id, "BUSY", "handler pool and queue are full");
+        }
+    }
+
+    private void executeFabricCommand(long id, String command, List<String> args) {
+        try {
+            String line = args.isEmpty() ? command : command + " " + String.join(" ", args);
+            List<String> messages = fabricCommandBridge.execute(line);
+            List<String> nonEmpty = new ArrayList<>();
+            for (String message : messages) {
+                if (message != null && !message.isBlank()) {
+                    nonEmpty.add(message);
+                }
+            }
+            String combined = String.join("\n", nonEmpty);
+            NormalizedText normalized = normalize(combined, MAX_REPLY_BYTES);
+            if (normalized.text().isEmpty()) {
+                protocol.commandResponseError(id, "EMPTY_REPLY", "Fabric command produced no chat message");
+                return;
+            }
+            protocol.commandResponseOk(id, normalized.text(), normalized.truncated());
+        } catch (Throwable t) {
+            logger.error("Fabric command '{}' failed (request id={})", command, id, t);
+            String detail = t.getClass().getName();
+            if (t.getMessage() != null && !t.getMessage().isEmpty()) {
+                detail += ": " + t.getMessage();
+            }
+            protocol.commandResponseError(id, "HANDLER_FAILED", normalize(detail, MAX_ERROR_BYTES).text());
         }
     }
 
