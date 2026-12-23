@@ -4,6 +4,9 @@
 /fabric-loader/
 /fabric-api/
 
+# SDK de Horizon descargado por cargo horizon-mod (no versionado)
+/.horizon/
+
 # Artefactos de build futuros
 /target/
 /build/

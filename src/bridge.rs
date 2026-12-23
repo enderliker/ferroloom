@@ -1,0 +1,963 @@
+//! JVM bridge supervisor: process lifecycle, concurrent pipe readers, bounded logs,
+//! protocol event handling and shutdown with a timeout.
+
+use std::collections::VecDeque;
+use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::config::Config;
+use crate::ipc::{self, Event, LogLevel};
+
+pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const BUFFER_MAX_LINES: usize = 1024;
+const BUFFER_MAX_BYTES: usize = 256 * 1024;
+const SINGLE_LINE_MAX_BYTES: usize = 4096;
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEntry {
+    pub level: LogLevel,
+    pub line: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeState {
+    Starting,
+    Ready,
+    Failed,
+    Stopped,
+}
+
+struct LogBuffer {
+    entries: VecDeque<LogEntry>,
+    max_lines: usize,
+    max_bytes: usize,
+    bytes: usize,
+    dropped: u64,
+}
+
+impl LogBuffer {
+    fn new(max_lines: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            max_lines,
+            max_bytes,
+            bytes: 0,
+            dropped: 0,
+        }
+    }
+
+    fn push(&mut self, level: LogLevel, line: String) {
+        let max_single = self.max_bytes.min(SINGLE_LINE_MAX_BYTES);
+        let line = truncate_utf8(&line, max_single);
+        let bytes = line.len();
+
+        self.entries.push_back(LogEntry { level, line });
+        self.bytes += bytes;
+
+        while self.entries.len() > self.max_lines || self.bytes > self.max_bytes {
+            let Some(oldest) = self.entries.pop_front() else {
+                break;
+            };
+            self.bytes -= oldest.line.len();
+            self.dropped += 1;
+        }
+    }
+
+    fn drain(&mut self) -> Vec<LogEntry> {
+        let mut drained = Vec::with_capacity(self.entries.len() + 1);
+        if self.dropped > 0 {
+            drained.push(LogEntry {
+                level: LogLevel::Warn,
+                line: format!(
+                    "log buffer overflow: {} older line(s) dropped",
+                    self.dropped
+                ),
+            });
+            self.dropped = 0;
+        }
+        drained.extend(self.entries.drain(..));
+        self.bytes = 0;
+        drained
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    if max_bytes < 3 {
+        return String::new();
+    }
+    let mut end = max_bytes - 3;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+struct ProcessControl {
+    stdin: Mutex<Option<ChildStdin>>,
+}
+
+impl ProcessControl {
+    fn send_shutdown(&self) {
+        let mut guard = lock(&self.stdin);
+        if let Some(mut stdin) = guard.take() {
+            let _ = stdin.write_all(ipc::SHUTDOWN_COMMAND.as_bytes());
+            let _ = stdin.flush();
+            // `stdin` is dropped here, closing the pipe and delivering EOF too.
+        }
+    }
+
+    fn close_stdin(&self) {
+        let _ = lock(&self.stdin).take();
+    }
+}
+
+/// Shared state between the native hooks and the supervisor thread.
+pub struct BridgeRuntime {
+    logs: Mutex<LogBuffer>,
+    state: Mutex<BridgeState>,
+    state_changed: Condvar,
+    shutdown_requested: AtomicBool,
+    control: Mutex<Option<Arc<ProcessControl>>>,
+}
+
+impl Default for BridgeRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BridgeRuntime {
+    pub fn new() -> Self {
+        Self {
+            logs: Mutex::new(LogBuffer::new(BUFFER_MAX_LINES, BUFFER_MAX_BYTES)),
+            state: Mutex::new(BridgeState::Starting),
+            state_changed: Condvar::new(),
+            shutdown_requested: AtomicBool::new(false),
+            control: Mutex::new(None),
+        }
+    }
+
+    /// Adds a log line to the bounded buffer. Errors are also written to stderr
+    /// immediately so they are not lost if no world is ever opened.
+    pub fn push_log(&self, level: LogLevel, line: impl Into<String>) {
+        let line = line.into();
+        if level == LogLevel::Error {
+            eprintln!("[ferroloom] ERROR {line}");
+        }
+        lock(&self.logs).push(level, line);
+    }
+
+    /// Drains buffered log lines for forwarding to `host.messages().console_log`.
+    pub fn drain_logs(&self) -> Vec<LogEntry> {
+        lock(&self.logs).drain()
+    }
+
+    pub fn state(&self) -> BridgeState {
+        *lock(&self.state)
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.state() == BridgeState::Ready
+    }
+
+    pub fn is_finished(&self) -> bool {
+        matches!(self.state(), BridgeState::Failed | BridgeState::Stopped)
+    }
+
+    /// Marks the runtime as failed without a running JVM.
+    pub fn fail(&self, line: impl Into<String>) {
+        self.push_log(LogLevel::Error, line);
+        self.set_state(BridgeState::Failed);
+    }
+
+    /// Waits until the supervisor finishes or the timeout expires.
+    pub fn wait_for_finished(&self, timeout: Duration) -> bool {
+        self.wait_for_state(timeout, |state| {
+            matches!(state, BridgeState::Failed | BridgeState::Stopped)
+        })
+    }
+
+    /// Waits until the bridge reports ready or finishes early.
+    pub fn wait_for_ready(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut state = lock(&self.state);
+        loop {
+            match *state {
+                BridgeState::Ready => return true,
+                BridgeState::Failed | BridgeState::Stopped => return false,
+                BridgeState::Starting => {}
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = match self.state_changed.wait_timeout(state, deadline - now) {
+                Ok(result) => result,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            state = next;
+        }
+    }
+
+    fn wait_for_state(&self, timeout: Duration, predicate: impl Fn(BridgeState) -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut state = lock(&self.state);
+        loop {
+            if predicate(*state) {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = match self.state_changed.wait_timeout(state, deadline - now) {
+                Ok(result) => result,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            state = next;
+        }
+    }
+
+    fn set_state(&self, new_state: BridgeState) {
+        let mut state = lock(&self.state);
+        if *state != new_state {
+            *state = new_state;
+            self.state_changed.notify_all();
+        }
+    }
+
+    /// Requests a clean shutdown of the bridge JVM (writes `shutdown` and closes stdin).
+    pub fn request_shutdown(&self) {
+        self.shutdown_requested.store(true, Ordering::SeqCst);
+        let control = lock(&self.control).clone();
+        if let Some(control) = control {
+            control.send_shutdown();
+        }
+    }
+
+    fn shutdown_requested(&self) -> bool {
+        self.shutdown_requested.load(Ordering::SeqCst)
+    }
+
+    fn install_control(&self, control: Arc<ProcessControl>) {
+        *lock(&self.control) = Some(control.clone());
+        if self.shutdown_requested() {
+            control.send_shutdown();
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[derive(Debug, Clone, Copy)]
+enum StreamName {
+    Stdout,
+    Stderr,
+}
+
+impl StreamName {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+        }
+    }
+
+    fn thread_name(self) -> &'static str {
+        match self {
+            Self::Stdout => "ferroloom-stdout",
+            Self::Stderr => "ferroloom-stderr",
+        }
+    }
+}
+
+enum BridgeMessage {
+    StdoutLine(String),
+    StderrLine(String),
+    StdoutEof,
+    StderrEof,
+    StreamError(StreamName, String),
+}
+
+#[derive(Default)]
+struct ProtocolState {
+    ready: bool,
+    had_error: bool,
+}
+
+/// Spawns the supervisor thread and returns immediately.
+pub fn spawn_supervisor(
+    config: Config,
+    runtime: Arc<BridgeRuntime>,
+    shutdown_timeout: Duration,
+) -> std::io::Result<JoinHandle<()>> {
+    thread::Builder::new()
+        .name("ferroloom-supervisor".to_owned())
+        .spawn(move || run_supervisor(config, runtime, shutdown_timeout))
+}
+
+/// Runs the supervisor loop on the current thread.
+pub fn run_supervisor(config: Config, runtime: Arc<BridgeRuntime>, shutdown_timeout: Duration) {
+    if runtime.shutdown_requested() {
+        runtime.push_log(
+            LogLevel::Info,
+            "bridge start skipped: shutdown already requested".to_owned(),
+        );
+        runtime.set_state(BridgeState::Stopped);
+        return;
+    }
+
+    if !config.java.is_file() {
+        runtime.fail(format!(
+            "Java executable not found: {}",
+            config.java.display()
+        ));
+        return;
+    }
+
+    let classpath = match bridge_classpath(&config.bridge_dir) {
+        Ok(paths) => match std::env::join_paths(&paths) {
+            Ok(joined) => joined,
+            Err(error) => {
+                runtime.fail(format!("invalid bridge classpath: {error}"));
+                return;
+            }
+        },
+        Err(error) => {
+            runtime.fail(error);
+            return;
+        }
+    };
+
+    let mut command = Command::new(&config.java);
+    command
+        .arg("-cp")
+        .arg(classpath)
+        .arg("dev.ferroloom.bridge.Main")
+        .arg("--mods")
+        .arg(&config.mods_dir)
+        .arg("--game-dir")
+        .arg(&config.instance_dir)
+        .arg("--side")
+        .arg("client")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            runtime.fail(format!(
+                "failed to launch Java bridge ({}): {error}",
+                config.java.display()
+            ));
+            return;
+        }
+    };
+
+    let (Some(stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        let _ = child.kill();
+        let _ = child.wait();
+        runtime.fail("failed to capture bridge pipes".to_owned());
+        return;
+    };
+
+    let control = Arc::new(ProcessControl {
+        stdin: Mutex::new(Some(stdin)),
+    });
+    runtime.install_control(control.clone());
+
+    let (tx, rx) = mpsc::channel();
+    let stdout_handle = match spawn_reader(stdout, StreamName::Stdout, tx.clone()) {
+        Ok(handle) => handle,
+        Err(error) => {
+            drop(tx);
+            runtime.fail(format!("failed to spawn bridge stdout reader: {error}"));
+            let _ = child.kill();
+            let _ = child.wait();
+            control.close_stdin();
+            return;
+        }
+    };
+    let stderr_handle = match spawn_reader(stderr, StreamName::Stderr, tx.clone()) {
+        Ok(handle) => handle,
+        Err(error) => {
+            drop(tx);
+            runtime.fail(format!("failed to spawn bridge stderr reader: {error}"));
+            let _ = child.kill();
+            let _ = child.wait();
+            control.close_stdin();
+            let _ = stdout_handle.join();
+            return;
+        }
+    };
+    drop(tx);
+
+    supervise_child(
+        &mut child,
+        &rx,
+        control,
+        &runtime,
+        shutdown_timeout,
+        [stdout_handle, stderr_handle],
+    );
+}
+
+fn supervise_child(
+    child: &mut std::process::Child,
+    rx: &Receiver<BridgeMessage>,
+    control: Arc<ProcessControl>,
+    runtime: &BridgeRuntime,
+    shutdown_timeout: Duration,
+    readers: [JoinHandle<()>; 2],
+) {
+    let mut stdout_eof = false;
+    let mut stderr_eof = false;
+    let mut disconnected = false;
+    let mut child_status: Option<ExitStatus> = None;
+    let mut shutdown_deadline: Option<Instant> = None;
+    let mut killed_by_timeout = false;
+    let mut protocol = ProtocolState::default();
+
+    loop {
+        match rx.recv_timeout(POLL_INTERVAL) {
+            Ok(message) => handle_message(
+                message,
+                runtime,
+                &mut protocol,
+                &mut stdout_eof,
+                &mut stderr_eof,
+            ),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => disconnected = true,
+        }
+
+        if runtime.shutdown_requested() && shutdown_deadline.is_none() && child_status.is_none() {
+            shutdown_deadline = Some(Instant::now() + shutdown_timeout);
+        }
+
+        if child_status.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => child_status = Some(status),
+                Ok(None) => {}
+                Err(error) => {
+                    protocol.had_error = true;
+                    runtime.push_log(
+                        LogLevel::Error,
+                        format!("failed to poll bridge process: {error}"),
+                    );
+                }
+            }
+        }
+
+        if let Some(deadline) = shutdown_deadline
+            && child_status.is_none()
+            && Instant::now() >= deadline
+        {
+            runtime.push_log(
+                LogLevel::Error,
+                format!(
+                    "bridge did not exit within {} ms after shutdown; killing process",
+                    shutdown_timeout.as_millis()
+                ),
+            );
+            if let Err(error) = child.kill() {
+                runtime.push_log(
+                    LogLevel::Error,
+                    format!("failed to kill bridge process: {error}"),
+                );
+            }
+            match child.wait() {
+                Ok(status) => child_status = Some(status),
+                Err(error) => {
+                    runtime.push_log(
+                        LogLevel::Error,
+                        format!("failed to wait for bridge process: {error}"),
+                    );
+                }
+            }
+            killed_by_timeout = true;
+            protocol.had_error = true;
+            shutdown_deadline = None;
+        }
+
+        if child_status.is_some() && (disconnected || (stdout_eof && stderr_eof)) {
+            break;
+        }
+    }
+
+    for reader in readers {
+        let _ = reader.join();
+    }
+    while let Ok(message) = rx.try_recv() {
+        handle_message(
+            message,
+            runtime,
+            &mut protocol,
+            &mut stdout_eof,
+            &mut stderr_eof,
+        );
+    }
+    control.close_stdin();
+
+    let status_text = match child_status {
+        Some(status) => describe_status(&status),
+        None => "unknown status".to_owned(),
+    };
+    let status_success = child_status.as_ref().is_some_and(ExitStatus::success);
+
+    if killed_by_timeout {
+        // The kill error is already logged above.
+    } else if !status_success {
+        protocol.had_error = true;
+        runtime.push_log(
+            LogLevel::Error,
+            format!("bridge exited unexpectedly: {status_text}"),
+        );
+    } else {
+        runtime.push_log(LogLevel::Info, format!("bridge exited ({status_text})"));
+    }
+
+    if !protocol.ready {
+        if protocol.had_error {
+            // An earlier error (for example ENTRYPOINT_FAILED) is already logged.
+        } else if runtime.shutdown_requested() {
+            runtime.push_log(
+                LogLevel::Info,
+                "bridge stopped before reporting ready".to_owned(),
+            );
+        } else {
+            protocol.had_error = true;
+            runtime.push_log(
+                LogLevel::Error,
+                "bridge exited before reporting ready".to_owned(),
+            );
+        }
+    }
+
+    let final_state = if protocol.had_error {
+        BridgeState::Failed
+    } else {
+        BridgeState::Stopped
+    };
+    runtime.set_state(final_state);
+}
+
+fn describe_status(status: &ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("exit code {code}"),
+        None => status.to_string(),
+    }
+}
+
+fn spawn_reader<R: Read + Send + 'static>(
+    reader: R,
+    stream: StreamName,
+    tx: Sender<BridgeMessage>,
+) -> std::io::Result<JoinHandle<()>> {
+    thread::Builder::new()
+        .name(stream.thread_name().to_owned())
+        .spawn(move || {
+            let mut reader = BufReader::new(reader);
+            let mut buffer = Vec::new();
+            loop {
+                buffer.clear();
+                match reader.read_until(b'\n', &mut buffer) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        while matches!(buffer.last(), Some(b'\n' | b'\r')) {
+                            buffer.pop();
+                        }
+                        let line = String::from_utf8_lossy(&buffer).into_owned();
+                        let message = match stream {
+                            StreamName::Stdout => BridgeMessage::StdoutLine(line),
+                            StreamName::Stderr => BridgeMessage::StderrLine(line),
+                        };
+                        if tx.send(message).is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = tx.send(BridgeMessage::StreamError(stream, error.to_string()));
+                        break;
+                    }
+                }
+            }
+            let _ = tx.send(match stream {
+                StreamName::Stdout => BridgeMessage::StdoutEof,
+                StreamName::Stderr => BridgeMessage::StderrEof,
+            });
+        })
+}
+
+fn handle_message(
+    message: BridgeMessage,
+    runtime: &BridgeRuntime,
+    protocol: &mut ProtocolState,
+    stdout_eof: &mut bool,
+    stderr_eof: &mut bool,
+) {
+    match message {
+        BridgeMessage::StdoutLine(line) => handle_protocol_line(&line, runtime, protocol),
+        BridgeMessage::StderrLine(line) => handle_stderr_line(&line, runtime),
+        BridgeMessage::StdoutEof => *stdout_eof = true,
+        BridgeMessage::StderrEof => *stderr_eof = true,
+        BridgeMessage::StreamError(stream, error) => {
+            protocol.had_error = true;
+            runtime.push_log(
+                LogLevel::Error,
+                format!("bridge {} reader failed: {error}", stream.as_str()),
+            );
+            runtime.request_shutdown();
+        }
+    }
+}
+
+fn handle_protocol_line(line: &str, runtime: &BridgeRuntime, protocol: &mut ProtocolState) {
+    let line = line.trim();
+    if line.is_empty() {
+        return;
+    }
+    match ipc::parse_event(line) {
+        Ok(event) => match event {
+            Event::Hello {
+                protocol: version,
+                bridge,
+                java,
+                fabric_loader,
+            } => runtime.push_log(
+                LogLevel::Info,
+                format!(
+                    "bridge hello: protocol={version} bridge={bridge} java={java} fabricLoader={fabric_loader}"
+                ),
+            ),
+            Event::ModDiscovered { id, version, name } => runtime.push_log(
+                LogLevel::Info,
+                format!("mod discovered: {id} {version} ({name})"),
+            ),
+            Event::EntrypointBegin {
+                mod_id,
+                stage,
+                class,
+            } => runtime.push_log(
+                LogLevel::Info,
+                format!("entrypoint begin: {mod_id} stage={stage} class={class}"),
+            ),
+            Event::EntrypointOk {
+                mod_id,
+                stage,
+                class,
+            } => runtime.push_log(
+                LogLevel::Info,
+                format!("entrypoint ok: {mod_id} stage={stage} class={class}"),
+            ),
+            Event::Ready { mods } => {
+                protocol.ready = true;
+                if !protocol.had_error {
+                    runtime.set_state(BridgeState::Ready);
+                }
+                runtime.push_log(LogLevel::Info, format!("bridge ready (mods={mods})"));
+            }
+            Event::Error {
+                code,
+                message,
+                mod_id,
+                stage,
+                class,
+            } => {
+                protocol.had_error = true;
+                let mut details = String::new();
+                if let Some(mod_id) = mod_id {
+                    details.push_str(&format!(" mod={mod_id}"));
+                }
+                if let Some(stage) = stage {
+                    details.push_str(&format!(" stage={stage}"));
+                }
+                if let Some(class) = class {
+                    details.push_str(&format!(" class={class}"));
+                }
+                runtime.push_log(
+                    LogLevel::Error,
+                    format!("bridge error: code={code} message={message}{details}"),
+                );
+                runtime.request_shutdown();
+            }
+            Event::Unknown { kind } => {
+                runtime.push_log(LogLevel::Info, format!("bridge event: {kind}"));
+            }
+        },
+        Err(error) => {
+            protocol.had_error = true;
+            runtime.push_log(
+                LogLevel::Error,
+                format!("invalid protocol line from bridge: {error}: {line}"),
+            );
+            runtime.request_shutdown();
+        }
+    }
+}
+
+fn handle_stderr_line(line: &str, runtime: &BridgeRuntime) {
+    if line.is_empty() {
+        return;
+    }
+    if let Some(parsed) = ipc::parse_log_line(line) {
+        let text = if parsed.logger.is_empty() {
+            parsed.message
+        } else {
+            format!("{}: {}", parsed.logger, parsed.message)
+        };
+        runtime.push_log(parsed.level, text);
+    } else {
+        runtime.push_log(LogLevel::Info, format!("bridge: {line}"));
+    }
+}
+
+fn bridge_classpath(bridge_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    if !bridge_dir.is_dir() {
+        return Err(format!(
+            "bridge runtime directory not found: {}",
+            bridge_dir.display()
+        ));
+    }
+
+    let entries = std::fs::read_dir(bridge_dir).map_err(|error| {
+        format!(
+            "cannot read bridge runtime directory {}: {error}",
+            bridge_dir.display()
+        )
+    })?;
+    let mut jars = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            format!(
+                "cannot read bridge runtime directory {}: {error}",
+                bridge_dir.display()
+            )
+        })?;
+        let path = entry.path();
+        let is_jar = path
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("jar"));
+        if is_jar && path.is_file() {
+            jars.push(path);
+        }
+    }
+    jars.sort();
+
+    let bridge_jar = bridge_dir.join("ferroloom-bridge.jar");
+    if !bridge_jar.is_file() {
+        return Err(format!("bridge jar not found: {}", bridge_jar.display()));
+    }
+    jars.retain(|path| path != &bridge_jar);
+    let mut classpath = Vec::with_capacity(jars.len() + 1);
+    classpath.push(bridge_jar);
+    classpath.extend(jars);
+    Ok(classpath)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "ferroloom-bridge-test-{}-{label}-{id}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_script(path: &Path, content: &str) {
+        std::fs::write(path, content).expect("write script");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(path).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(path, permissions).unwrap();
+        }
+    }
+
+    fn fake_config(temp: &TempDir, java: PathBuf, bridge_dir: PathBuf) -> Config {
+        Config {
+            instance_dir: temp.path().join("instance"),
+            mods_dir: temp.path().join("mods"),
+            bridge_dir,
+            java,
+        }
+    }
+
+    #[test]
+    fn log_buffer_is_bounded_and_reports_dropped_lines() {
+        let mut buffer = LogBuffer::new(3, 1024);
+        for index in 0..5 {
+            buffer.push(LogLevel::Info, format!("line {index}"));
+        }
+        assert_eq!(buffer.len(), 3);
+        let drained = buffer.drain();
+        assert_eq!(drained.len(), 4);
+        assert_eq!(drained[0].level, LogLevel::Warn);
+        assert!(drained[0].line.contains("2 older line(s) dropped"));
+        assert_eq!(drained[1].line, "line 2");
+        assert_eq!(drained[2].line, "line 3");
+        assert_eq!(drained[3].line, "line 4");
+        assert!(buffer.drain().is_empty());
+    }
+
+    #[test]
+    fn missing_java_records_error_without_spawning() {
+        let temp = TempDir::new("missing-java");
+        let bridge_dir = temp.path().join("bridge");
+        std::fs::create_dir_all(&bridge_dir).unwrap();
+        std::fs::write(bridge_dir.join("ferroloom-bridge.jar"), b"").unwrap();
+        let config = fake_config(&temp, temp.path().join("no-java"), bridge_dir);
+        let runtime = Arc::new(BridgeRuntime::new());
+        run_supervisor(config, runtime.clone(), Duration::from_millis(200));
+
+        assert_eq!(runtime.state(), BridgeState::Failed);
+        let logs = runtime.drain_logs();
+        assert!(logs.iter().any(|entry| {
+            entry.level == LogLevel::Error && entry.line.contains("Java executable not found")
+        }));
+    }
+
+    #[test]
+    fn missing_bridge_records_error_without_spawning() {
+        let temp = TempDir::new("missing-bridge");
+        let java = temp.path().join("java");
+        write_script(&java, "#!/bin/sh\nexit 0\n");
+        let config = fake_config(&temp, java, temp.path().join("no-bridge"));
+        let runtime = Arc::new(BridgeRuntime::new());
+        run_supervisor(config, runtime.clone(), Duration::from_millis(200));
+
+        assert_eq!(runtime.state(), BridgeState::Failed);
+        let logs = runtime.drain_logs();
+        assert!(logs.iter().any(|entry| {
+            entry.level == LogLevel::Error
+                && entry.line.contains("bridge runtime directory not found")
+        }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_jvm_is_reported_and_game_side_survives() {
+        let temp = TempDir::new("failed-jvm");
+        let bridge_dir = temp.path().join("bridge");
+        std::fs::create_dir_all(&bridge_dir).unwrap();
+        std::fs::write(bridge_dir.join("ferroloom-bridge.jar"), b"").unwrap();
+        let java = temp.path().join("java");
+        write_script(&java, "#!/bin/sh\necho 'fake java failed' >&2\nexit 7\n");
+        let config = fake_config(&temp, java, bridge_dir);
+        let runtime = Arc::new(BridgeRuntime::new());
+        run_supervisor(config, runtime.clone(), Duration::from_millis(200));
+
+        assert_eq!(runtime.state(), BridgeState::Failed);
+        let logs = runtime.drain_logs();
+        assert!(
+            logs.iter()
+                .any(|entry| entry.line.contains("fake java failed"))
+        );
+        assert!(logs.iter().any(|entry| {
+            entry.level == LogLevel::Error
+                && entry.line.contains("bridge exited unexpectedly")
+                && entry.line.contains("exit code 7")
+        }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_timeout_kills_a_hung_jvm() {
+        let temp = TempDir::new("shutdown-timeout");
+        let bridge_dir = temp.path().join("bridge");
+        std::fs::create_dir_all(&bridge_dir).unwrap();
+        std::fs::write(bridge_dir.join("ferroloom-bridge.jar"), b"").unwrap();
+        let pid_file = temp.path().join("fake-java.pid");
+        let java = temp.path().join("java");
+        write_script(
+            &java,
+            &format!(
+                "#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n",
+                pid_file.display()
+            ),
+        );
+        let config = fake_config(&temp, java, bridge_dir);
+        let runtime = Arc::new(BridgeRuntime::new());
+        let handle = spawn_supervisor(config, runtime.clone(), Duration::from_millis(250))
+            .expect("spawn supervisor");
+
+        // Give the fake JVM time to start and write its PID.
+        let start = Instant::now();
+        while !pid_file.is_file() && start.elapsed() < Duration::from_secs(3) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(pid_file.is_file(), "fake JVM did not start");
+
+        runtime.request_shutdown();
+        assert!(
+            runtime.wait_for_finished(Duration::from_secs(5)),
+            "supervisor did not finish after timeout"
+        );
+        handle.join().expect("supervisor thread");
+
+        assert_eq!(runtime.state(), BridgeState::Failed);
+        let logs = runtime.drain_logs();
+        assert!(logs.iter().any(|entry| {
+            entry.level == LogLevel::Error
+                && entry
+                    .line
+                    .contains("did not exit within 250 ms after shutdown")
+                && entry.line.contains("killing process")
+        }));
+
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let pid = pid.trim();
+        #[cfg(target_os = "linux")]
+        assert!(
+            !Path::new(&format!("/proc/{pid}")).exists(),
+            "hung JVM process {pid} is still alive"
+        );
+    }
+}

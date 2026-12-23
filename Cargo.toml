@@ -1,0 +1,10 @@
+[package]
+name = "mod-ferroloom"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "FerroLoom: supervise a separate Fabric Loader JVM from Horizon."
+
+[dependencies]
+# The pinned SDK's API crate, fetched into .horizon/sdk/ by any `cargo horizon-mod` command.
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
