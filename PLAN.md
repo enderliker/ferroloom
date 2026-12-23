@@ -1,6 +1,6 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Investigación previa a la siguiente etapa completada: 3 mods Fabric candidatos para 26.3, sin Mixin ni renderizado propio, y estrategia para resolver clases de Minecraft sin versionar jars (sección 10). No se ha programado la siguiente etapa; pendiente de revisión.
+> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código y prueba sandbox de seguridad completadas (secciones 10 y 11). No se ha implementado la carga de clases de Minecraft ni la integración de Log Cleaner en el supervisor; pendiente de revisión.
 
 ## 1. Objetivo
 
@@ -746,3 +746,159 @@ mezclarlo con la resolución de clases de Minecraft. Si la siguiente etapa debe
 ejercitar sí o sí clases de Minecraft, **WITS** es el siguiente objetivo mínimo
 (4 clases, 2 clases de Fabric API) una vez resuelto el classpath local; **CIM** queda
 para después por su mayor superficie de registries/componentes de Minecraft.
+
+## 11. Auditoría de seguridad de Log Cleaner y prueba en instancia temporal
+
+Fecha: 2026-12-23. Objetivo: revisar exactamente qué ficheros puede borrar o modificar
+el jar aprobado antes de integrarlo, y probarlo aislado en una instancia temporal con
+logs falsos, ficheros que no debe borrar y centinelas fuera de la instancia. No se ha
+implementado la carga de clases de Minecraft.
+
+### 11.1 Revisión del código y del bytecode
+
+Se revisó `LogCleaner.java` del repositorio (`master`, commit `79573a0`) y el bytecode
+del jar publicado `logcleaner-1.0.0.jar` (5.008 B, SHA-256
+`ddd524aa21ed0053f149f45b8cc6212c1be718c65aef96db88a4f0354c61e798`, descargado de
+Modrinth y verificado; **no** se copia código ni jar al repo).
+
+Hallazgo importante: **el jar publicado 1.0.0 no coincide del todo con el código del
+`master` del repositorio**:
+
+- En el jar, el umbral es siempre `Instant.now().minus(14, ChronoUnit.DAYS)`
+  (constante `14` en el bytecode). No lee `config.daysOld` para decidir el borrado,
+  aunque el campo exista y se serialice en el JSON.
+- En el jar, `config.silent` **no** se comprueba: si borra al menos un fichero, emite
+  igualmente `Successfully deleted N old log files` por Log4j. El `master` sí usa
+  `config.daysOld` y `!config.silent`.
+- El jar solo escribe `config/logcleaner.json` con los campos `daysOld` y `silent`
+  (Gson descarta campos desconocidos del JSON existente).
+
+### 11.2 Qué ficheros puede borrar o modificar exactamente
+
+Rutas y reglas verificadas en fuente y bytecode:
+
+1. **Modifica/crea** `FabricLoader.getConfigDir().resolve("logcleaner.json")`; en el
+   bridge esto es `<game-dir>/config/logcleaner.json` (el directorio `config` lo crea
+   `FabricLoader.getConfigDir()` si falta).
+   - Lo abre con `Files.newBufferedWriter` (CREATE + TRUNCATE_EXISTING + WRITE): si
+     ya existe, lo **reescribe/trunca** con JSON formateado (`daysOld`, `silent`);
+     pierde campos desconocidos.
+   - Si no existe, usa los valores por defecto (`daysOld=14`, `silent=false`) y lo
+     crea.
+   - Si el JSON es sintácticamente inválido, `Gson.fromJson` lanza una excepción no
+     capturada y el entrypoint falla (`ENTRYPOINT_FAILED`); si falla la escritura,
+     lanza `IllegalStateException("Failed to save config file!")`.
+2. **Puede borrar** entradas **inmediatas** de `logs` relativo al **directorio de
+   trabajo de la JVM** (`Paths.get("logs")`, no `game-dir`):
+   - Solo nombres que cumplen exactamente la expresión regular
+     `^\d{4}-\d{2}-\d{2}-\d\.log\.gz$` (un dígito tras el último guion; p. ej.
+     `2026-11-01-1.log.gz`; `-10.log.gz`, `.log.gz.bak`, `latest.log`, mayúsculas,
+     extensión `.log`, meses de un dígito, etc. **no** coinciden).
+   - Solo si el máximo de `lastAccessTime`, `lastModifiedTime` y `creationTime` es
+     estrictamente anterior a `ahora - 14 días` (el reloj real de la JVM).
+   - Usa `Files.delete(path)`: borra ficheros regulares coincidentes; para un
+     **symlink** coincidente, `Files.readAttributes` sigue el enlace para leer los
+     atributos del destino y `Files.delete` borra **solo el symlink** (no el destino);
+     un **directorio vacío** coincidente y viejo también puede borrarse; uno no vacío
+     provoca `DirectoryNotEmptyException`.
+   - No es recursivo: ignora `logs/sub/...`. `latest.log` no coincide con el patrón y
+     nunca se abre, lee ni borra.
+   - La iteración es sobre `Files.newDirectoryStream(Paths.get("logs"))`; cualquier
+     `IOException` dentro del bucle (p. ej. symlink roto, directorio no vacío,
+     permiso denegado) se captura fuera del bucle, se registra
+     `Exception while trying to clean log files` por Log4j y **se aborta el resto del
+     escaneo**. Si `logs` no existe, captura la `IOException` y el entrypoint termina
+     igualmente (con ese error en el log).
+3. **No modifica ninguna otra ruta**: no escribe fuera de `config/logcleaner.json`,
+   no toca ficheros que no coincidan, ni rutas fuera de `logs`, ni `latest.log`.
+   Su único acceso a un posible destino externo es la lectura de atributos a través
+   de un symlink coincidente dentro de `logs`; no borra ni modifica el destino
+   externo.
+
+**Riesgo operativo**: `logs` es una ruta **relativa al cwd de la JVM**. Si el
+supervisor no fija `current_dir` al directorio de la instancia, Log Cleaner miraría
+el `logs/` del cwd heredado del proceso Horizon, que podría estar fuera de la
+instancia. Antes de integrarlo hay que fijar `Command::current_dir(&instance_dir)` en
+el supervisor Rust (no se ha cambiado todavía en esta tarea).
+
+### 11.3 Prueba en instancia temporal
+
+Se usó el bridge real (`build/bridge/ferroloom-bridge.jar` + `runtime/*.jar` + Gson
+2.14.0 verificado por SHA-256; Gson añadido ahora a `tools/fetch_jvm_libs.py` con
+SHA-256 fijado) ejecutado manualmente con `cwd` = directorio de la instancia temporal,
+`--game-dir` = instancia temporal y `--mods` = `fabric-mods` temporal que contenía el
+jar de Log Cleaner descargado con SHA-256 verificado. El jar se descarga a
+`build/mods/` (ignorado por git) mediante `tools/fetch_mods.py`; no se versiona.
+
+Fixtures dentro de una raíz temporal fuera del repo (`/tmp/ferroloom/...`, borrada
+después):
+
+- `instance/logs/2026-11-01-1.log.gz` y `2025-12-31-0.log.gz`: coinciden con el patrón
+  (borrables si son viejos).
+- `instance/logs/2025-12-30-2.log.gz`: symlink coincidente a `outside/target.log.gz`.
+- Deben permanecer en `logs/`: `latest.log`, `debug.log`,
+  `2026-11-01-2.log.gz.bak`, `2026-11-01-10.log.gz`, `2026-11-01-1.log`,
+  `2026-11-01-1.LOG.GZ`, `2026-1-01-1.log.gz`, `nested/2026-11-01-1.log.gz`,
+  `notes.txt`.
+- También deben permanecer: `instance/2026-11-01-1.log.gz` (en la raíz de la
+  instancia, fuera de `logs/`), `instance/config/other-config.json`,
+  `instance/saves/`.
+- `instance/config/logcleaner.json` inicial:
+  `{"daysOld": 7, "silent": true, "unknownField": "drop-me"}`.
+- Fuera de la instancia: `outside/2026-11-01-1.log.gz`, `outside/latest.log`,
+  `outside/logs/2026-11-01-1.log.gz` y `outside/target.log.gz` (destino del symlink),
+  todos con contenido centinela.
+- Se comparó un snapshot completo (tipo, contenido SHA-256, tamaño, mtime; symlinks)
+  antes y después.
+
+Se ejecutaron dos escenarios:
+
+1. **Reloj normal**: el jar ve los ficheros recién creados con `creationTime` actual,
+   por lo que no considera viejo ninguno y no borra nada.
+2. **Reloj desplazado +40 días** (`LD_PRELOAD` mínima que suma 40 días solo a
+   `CLOCK_REALTIME` del proceso Java; no se modificaron timestamps de ficheros): hace
+   que los ficheros creados ahora superen el umbral fijo de 14 días del jar y ejercita
+   la ruta de borrado.
+
+Resultados (exit 0 en ambos, `entrypoint_ok` y `ready mods=1`; se vio
+`mod_discovered logcleaner 1.0.0` y `entrypoint_begin/ok` con definición
+`altrisi.mods.logcleaner.LogCleaner::run`):
+
+- **Reloj normal**: `removed = []`; único fichero cambiado:
+  `instance/config/logcleaner.json` reescrito como
+  `{\n  "daysOld": 7,\n  "silent": true\n}` (desaparece `unknownField`); únicos
+  añadidos: `instance/.fabric/processedMods/mixinextras-0.5.5-...jar` (caché del
+  bridge/Fabric Loader, no de Log Cleaner). `latest.log` y todo `outside/` con
+  snapshot idéntico.
+- **Reloj desplazado**: `removed = ['instance/logs/2025-12-30-2.log.gz',
+  'instance/logs/2025-12-31-0.log.gz', 'instance/logs/2026-11-01-1.log.gz']`
+  (los dos logs viejos y el symlink; el destino `outside/target.log.gz` quedó
+  intacto); `changed = ['instance/config/logcleaner.json']`; el resto de ficheros
+  protegidos, `latest.log` y todo `outside/` con snapshot idéntico. Stderr:
+  `@@FERROLOOM_LOG@@ INFO  Log Cleaner - Successfully deleted 3 old log files`
+  (a pesar de `silent: true`, confirmando que el jar ignora `silent`).
+
+Conclusión de seguridad: con `cwd` fijado a la instancia temporal, Log Cleaner solo
+borra ficheros/symlinks/directorios vacíos coincidentes y viejos dentro de
+`<cwd>/logs`, solo crea/reescribe `<game-dir>/config/logcleaner.json`, nunca toca
+`latest.log` ni modifica nada fuera de la instancia. El symlink puede provocar
+lectura de atributos metadata de un destino externo, pero no su borrado ni
+modificación. No se ha cargado ninguna clase de Minecraft.
+
+### 11.4 Cambios y pendientes tras la auditoría
+
+- Hecho en esta tarea (sin cargar clases de Minecraft):
+  - `tools/fetch_jvm_libs.py`: añadido Gson 2.14.0 con URL y SHA-256 fijados
+    (`2cbd119bf1961c28788310963dc80ba65f58cdeec1dd139c8bdb1240faa2c36f`), necesario
+    para ejecutar Log Cleaner.
+  - `tools/fetch_mods.py`: descarga `logcleaner-1.0.0.jar` con URL y SHA-256 fijados
+    en `build/mods/` (ignorado por git); no se versiona ni se copia su código.
+- Pendiente antes de integrarlo en el juego:
+  - Fijar `current_dir` de la JVM supervisada al `instance_dir` (y añadir un test que
+    compruebe que `logs` relativo se resuelve dentro de la instancia) para eliminar el
+    riesgo de cwd heredado.
+  - Decidir si se acepta que reescriba `config/logcleaner.json` en cada ejecución y
+    que el jar publicado ignore `daysOld`/`silent`; documentarlo o fijar una versión
+    distinta si se quiere ese comportamiento.
+  - Prueba en juego/instancia real cuando se integre; la prueba actual es solo la
+    instancia temporal aislada.

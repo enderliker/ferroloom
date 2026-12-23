@@ -49,6 +49,11 @@ ARTIFACTS = [
         "a12578dde1ba00bd9b816d388a0b879928d00bab3c83c240f7013bf4196c579a",
     ),
     (
+        "gson-2.14.0.jar",
+        f"{MAVEN_CENTRAL}/com/google/code/gson/gson/2.14.0/gson-2.14.0.jar",
+        "2cbd119bf1961c28788310963dc80ba65f58cdeec1dd139c8bdb1240faa2c36f",
+    ),
+    (
         "log4j-api-2.24.3.jar",
         f"{MAVEN_CENTRAL}/org/apache/logging/log4j/log4j-api/2.24.3/log4j-api-2.24.3.jar",
         "5b4a0a0cd0e751ded431c162442bdbdd53328d1f8bb2bae5fc1bbeee0f66d80f",
