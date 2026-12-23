@@ -1,7 +1,7 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **arquitectura aprobada con cambios; Tarea 1 en curso**.
-> El bridge Java **no comienza** hasta que la Tarea 1 (template base compilando y cargando en Horizon) esté verificada.
+> Estado: **Tarea 1 completada y verificada; en espera de revisión antes de la Tarea 2**.
+> El bridge Java **no comienza** hasta superar la Tarea 2 (prueba aislada de Fabric Loader sin Knot).
 
 ## 1. Objetivo
 
@@ -40,11 +40,11 @@ Crear desde cero una capa que permita ejecutar mods Fabric dentro de Horizon:
 ┌──────────────────────────── Horizon (proceso del juego, Rust) ────────────────────────────┐
 │                                                                                            │
 │  mod nativo `ferroloom` (híbrido de horizon-mod-template)                                 │
-│  ┌──────────────────────────────┐        log::info!/warn!/error!        ┌───────────────┐  │
-│  │ Hooks::register              │ ───────────────────────────────────▶ │ log del juego │  │
-│  │  - Config                    │                                        │ latest.log    │  │
-│  │  - BridgeSupervisor (hilo)   │                                        └───────────────┘  │
-│  │  - IPC (NDJSON)              │                                                           │
+│  ┌──────────────────────────────┐   buffer de logs + reenvío    ┌───────────────────────┐  │
+│  │ Hooks::register              │ ─────────────────────────────▶│ host.messages()       │  │
+│  │  - Config                    │   (server_starting / tick)    │ .console_log(...)     │  │
+│  │  - BridgeSupervisor (hilo)   │                               │ → logs/latest.log     │  │
+│  │  - IPC (NDJSON)              │                               └───────────────────────┘  │
 │  └──────────────┬───────────────┘                                                           │
 └─────────────────┼───────────────────────────────────────────────────────────────────────────┘
                   │ stdin (órdenes) / stdout (eventos NDJSON)
@@ -67,7 +67,7 @@ Crear desde cero una capa que permita ejecutar mods Fabric dentro de Horizon:
 ### 2.1 Mod nativo Rust (`ferroloom`)
 
 - Parte de `horizon-mod-template`: mismo manifiesto `horizon-mod.toml`, `Cargo.toml`, `src/`, `tools/` y flujo de empaquetado `.hmod`.
-- `horizon-mod.toml`: `id = "ferroloom"`, `side = "client"` para el primer hito. Se elimina Veinminer.
+- `horizon-mod.toml`: `id = "ferroloom"`. Se elimina Veinminer. El `side` está por decidir entre `"server"` y `"both"`: la Tarea 1 verificó que escribir en `latest.log` requiere `ServerHost::messages().console_log`, y `side = "client"` no recibiría hooks de servidor (ver `docs/task-1.md`).
 - Responsabilidades:
   - **Configuración**: localizar el directorio de instancia con `RegistrationContext::instance_dir()`.
     - Mods Fabric: `<instancia>/fabric-mods/*.jar`.
@@ -76,7 +76,7 @@ Crear desde cero una capa que permita ejecutar mods Fabric dentro de Horizon:
   - **Ciclo de vida**: `Hooks::register` solo configura y lanza un hilo supervisor; **retorna inmediatamente sin esperar `ready`**. El hilo supervisor arranca la JVM una sola vez y registra su progreso cuando llega.
   - **Lectura concurrente de pipes**: un hilo lee stdout (eventos NDJSON) y otro lee stderr (logs etiquetados). Ambos reenvían a un canal interno; el log del juego se escribe desde esos hilos o desde un consumidor dedicado, nunca dejando un pipe sin drenar.
   - **Supervisión**: detectar salida de la JVM, timeouts y errores; si Java o el bridge faltan, registrar un error claro y **no tumbar el juego**.
-  - **Logs**: reenviar los logs del bridge al log de Horizon mediante el mecanismo que se determine en la Tarea 1 (`log` o `Host::log`), con prefijo `[ferroloom]` y el logger de origen. Los errores de infraestructura se registran como `warn`/`error`.
+  - **Logs**: reenviar los logs del bridge a `latest.log` mediante `ServerHost::messages().console_log("ferroloom", ConsoleLevel::..., line)` (mecanismo verificado en la Tarea 1), con el logger de origen en el texto. El crate `log` del mod nativo es una copia estática sin logger (`max_level = Off`) y `eprintln!` solo va a stderr, así que los logs se acumulan en un buffer y se vacían desde hooks con `ServerHost` (`server_starting`, `server_started`, ticks). Los errores de infraestructura se registran como `warn`/`error`.
   - **Apagado**: enviar `shutdown` y cerrar stdin; si el juego muere de golpe, el cierre del pipe produce EOF en la JVM y esta se cierra sola. El `Drop`/fin normal no debe dejar JVMs huérfanas.
 - Módulos Rust previstos: `lib.rs` (hook y orquestación), `config.rs`, `ipc.rs` (protocolo), `bridge.rs` (supervisor, hilos de lectura y parser de logs).
 
@@ -90,7 +90,7 @@ Crear desde cero una capa que permita ejecutar mods Fabric dentro de Horizon:
   - Instancia y ejecuta el entrypoint `main` (`net.fabricmc.api.ModInitializer`).
 - **Sin Knot y sin Mixin en este hito**: se usa un launcher propio sobre las APIs internas de Loader (`FabricLoaderImpl`, `FabricLauncherBase`) que no llama a `FabricMixinBootstrap`. Antes de integrarlo en el bridge se valida en una prueba aislada; si no es viable, se para y se presentan alternativas.
 - **Aislamiento de classpath**: el bridge y Fabric Loader viven en el classloader padre; los jars de mods se añaden a un `URLClassLoader` hijo al hacer `freeze()`. Los mods ven `net.fabricmc.api.*`, SLF4J y el resto del runtime, pero no al revés.
-- **Logging**: `org.slf4j.LoggerFactory` + Log4j2 configurado para escribir a **stderr** con un formato estable y parseable. Los logs de Loader y de los mods se convierten en líneas de log del juego.
+- **Logging**: `org.slf4j.LoggerFactory` + Log4j2 configurado para escribir a **stderr** con un formato estable y parseable. Los logs de Loader y de los mods se convierten en líneas de log del juego a través del supervisor (buffer + `console_log`).
 - **Protocolo**: JSON por líneas (NDJSON) sobre **stdout** exclusivamente para eventos; **stdin** para órdenes. `System.out` se redirige a stderr antes de cargar mods para que un `System.out.println` de un mod no corrompa el protocolo.
 - **Cierre por EOF**: un hilo dedicado lee stdin; cuando `readLine()` devuelve `null` (el proceso padre cerró el pipe o murió), dispara el apagado y termina la JVM aunque queden hilos no daemon. Un `shutdown` explícito hace lo mismo.
 - **Dependencias Java**: se descargan con un script a `runtime/` (ignorado por git) y se fijan por versión y SHA-256; no se versionan jars de terceros. Los jars se construyen con `javac`/`jar` del JDK 25, sin Gradle.
@@ -185,15 +185,18 @@ Referencias de solo lectura que ya están en el workspace y **no** forman parte 
 
 ### Lo que ya funciona
 
-- Nada verificado todavía. Solo existe esta propuesta actualizada.
+- `horizon-mod-template` sin cambios compila, pasa tests/clippy, genera un `.hmod` válido y carga en Horizon en una instancia aislada (listado en `Native Mods:` del crash report y `content from 2 mod(s)` en `latest.log`).
+- Verificado empíricamente cómo escribe un mod nativo en `latest.log`: `log::*` no llega (copia estática sin logger), `eprintln!` solo va a stderr, y `host.messages().console_log(...)` sí escribe con prefijo `[mod_id]` desde hooks de servidor (`server_starting`/`server_started`).
 
-### Tarea 1 (en curso)
+### Tarea 1 (completada)
 
-- [ ] Resolver el error de `cargo-horizon-mod` (`calls.json: unknown asset kind "calls"`) sin cambiar el template.
-- [ ] Compilar `horizon-mod-template` sin cambios (`cargo horizon-mod build` / `check`).
-- [ ] Comprobar que el `.hmod` del template carga en Horizon usando una instancia aislada.
-- [ ] Verificar en `latest.log` cómo escribe el mod nativo (crate `log` o `Host::log`) con el SDK actual.
-- [ ] Registrar comandos, resultados y limitaciones en `PLAN.md` y en `docs/`.
+- [x] Resolver el error de `cargo-horizon-mod` (`calls.json: unknown asset kind "calls"`) sin cambiar el template.
+- [x] Compilar `horizon-mod-template` sin cambios (`cargo horizon-mod build` / `check`).
+- [x] Comprobar que el `.hmod` del template carga en Horizon usando una instancia aislada.
+- [x] Verificar en `latest.log` cómo escribe el mod nativo (crate `log` o `Host::log`) con el SDK actual.
+- [x] Registrar comandos, resultados y limitaciones en `PLAN.md` y en `docs/task-1.md`.
+
+Detalle completo, comandos y extractos de logs en [`docs/task-1.md`](docs/task-1.md).
 
 ### Lo que falta (después de la Tarea 1)
 
@@ -206,9 +209,9 @@ Referencias de solo lectura que ya están en el workspace y **no** forman parte 
 
 ## 6. Cómo compilar y probar
 
-> Los comandos de las tareas posteriores son el objetivo; los scripts aún no existen. Los comandos reales de la Tarea 1 se añadirán aquí al verificarlos.
+> Los comandos de las tareas posteriores son el objetivo; los scripts aún no existen. Los comandos reales verificados de la Tarea 1 están en `docs/task-1.md`.
 
-### Tarea 1: template base en Horizon
+### Tarea 1: template base en Horizon (verificada)
 
 ```sh
 cd horizon-mod-template
@@ -219,7 +222,27 @@ cargo horizon-mod build
 cargo horizon-mod check target/horizon-mod/veinminer.hmod
 ```
 
-Carga en el juego (instancia aislada, nunca `~/.local/share/horizon` directo): pendiente de determinar el mécanismo exacto con `horizon-launcher`/`horizon-client` y los recursos preparados disponibles. Debe dejar evidencia en `logs/latest.log` de que Veinminer (template sin cambios) fue cargado.
+Carga y prueba de logging (detalle y salida exacta en `docs/task-1.md`):
+
+```sh
+cargo install --path horizon/crates/cargo-horizon-mod --locked
+horizon-prepare --prepare --prism-dir <prism-dir> --output /tmp/ferroloom/ferroloom-t1/resources
+# copiar launcher home aislado y resources a versions/nightly-2026-12-20-c666da0/.local/horizon-client/26.3
+export HORIZON_LAUNCHER_HOME=/tmp/ferroloom/ferroloom-t1/launcher-home
+export HORIZON_HOME=/tmp/ferroloom/ferroloom-t1/home
+export XDG_DATA_HOME=/tmp/ferroloom/ferroloom-t1/xdg-data
+export XDG_CONFIG_HOME=/tmp/ferroloom/ferroloom-t1/xdg-config
+export XDG_CACHE_HOME=/tmp/ferroloom/ferroloom-t1/xdg-cache
+export HORIZON_NO_AUDIO=1
+horizon-launcher native-lock horizon-mod-template
+horizon-launcher native-build horizon-mod-template \
+  --instance horizon --version nightly-2026-12-20-c666da0 \
+  --trust-native-code --verbose
+# ejecutar versions/native-c666da0-.../horizon-client --headless ... en un run limpio
+# y revisar player/logs/latest.log y player/crash-reports/*.txt
+```
+
+Resultado: `Native Mods: veinminer 0.1.0, horizon_inventory 0.1.0` en el crash report y `Horizon: content from 2 mod(s)` en `latest.log` (run1). Sonda separada en `/tmp/ferroloom/ferroloom-t1/probe-log` (fuera del repo): `log::info!`/`warn!` descartados (`max_level=Off`), `eprintln!` solo en stderr, y `host.messages().console_log("ferroloom_probe", ...)` escribiendo `[Server thread/INFO]: [ferroloom_probe] ...` en `latest.log` durante `server_starting`/`server_started` en un mundo nuevo headless.
 
 ### Fases posteriores (previsto)
 
@@ -251,7 +274,7 @@ Criterio de aceptación del hito: en `latest.log` hay una línea de descubrimien
 Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 
 1. `docs: approve architecture and scope task 1` — esta actualización del plan.
-2. **Tarea 1 (actual)**: `chore: verify horizon-mod-template builds and loads in Horizon` — resolver tooling, compilar template sin cambios, cargar en juego, documentar logging nativo. Sin código del bridge.
+2. **Tarea 1 (completada)**: `chore: verify horizon-mod-template builds and loads in Horizon` — resolver tooling, compilar template sin cambios, cargar en juego, documentar logging nativo. Sin código del bridge.
 3. **Tarea 2 (gate)**: `spike: standalone Fabric Loader without Knot` — prueba aislada; si las APIs internas no lo permiten, detenerse y explicar alternativas antes de continuar.
 4. **Tarea 3**: `feat(bridge): add JVM bridge and example Fabric mod` — tras superar el gate.
 5. **Tarea 4**: `feat: supervise JVM bridge asynchronously from native mod` — hilos de lectura, EOF, logs, apagado; tests.
@@ -259,11 +282,13 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 
 ## 8. Riesgos y decisiones abiertas
 
-- **Toolchain de Horizon**: el template fija `c666da0` (Minecraft 26.3); el `cargo-horizon-mod` instalado falla al verificar el SDK actual (`calls.json: unknown asset kind "calls"`). Se resolverá en la Tarea 1 sin tocar el template.
-- **Recursos de juego**: hay que confirmar si este entorno tiene recursos de Minecraft preparados o si se pueden preparar; sin ellos no se puede ejecutar el cliente real.
+- **Toolchain de Horizon (resuelto en Tarea 1)**: `cargo-horizon-mod` se reconstruyó desde `horizon/crates/cargo-horizon-mod`; el template fija `c666da0` (Minecraft 26.3) y ya verifica/compila sin cambios.
+- **Recursos de juego (resuelto en Tarea 1)**: se prepararon recursos reales de 26.3 con `horizon-prepare` en `/tmp/ferroloom/ferroloom-t1/resources`; no se tocó `~/.local/share/horizon`.
+- **Logging nativo (verificado en Tarea 1)**: `log::*` en un mod nativo no escribe en `latest.log` (copia estática de `log` con `max_level = Off`) y stderr no se vuelca a `latest.log`. La vía válida es `ServerHost::messages().console_log(...)`, que requiere hooks de servidor; por eso el `side` del mod `ferroloom` no debería ser `"client"` (decisión `"server"` vs `"both"` pendiente de revisión) y los logs del bridge se bufferizan hasta que haya `ServerHost`.
 - **Fabric Loader sin Knot**: se usan APIs internas de Loader; el gate de la Tarea 2 decide si es viable. Si no, se presentarán alternativas (por ejemplo, host mínimo propio que parsee `fabric.mod.json`, o usar Knot con Mixin desactivado) sin implementarlas por iniciativa propia.
 - **Jars de terceros**: no se versionan; se descargan con versiones y SHA-256 fijados. Los mods Fabric y el bridge no viajan dentro del `.hmod`.
+- **Limitación de pruebas headless**: las ejecuciones headless no cerraron limpiamente (el timeout genera crash report; la generación de spawn de un mundo nuevo tarda). La evidencia de carga y de `console_log` es válida, pero la salida limpia del cliente se verificará en tareas posteriores.
 
 ## 9. Aprobación
 
-Arquitectura aprobada con los cambios de la sección 1. Ejecutando únicamente la Tarea 1; las tareas 2–5 esperan revisión.
+Arquitectura aprobada con los cambios de la sección 1. Tarea 1 completada; las tareas 2–5 esperan revisión. Antes de la Tarea 4 queda pendiente decidir `side = "server"` o `"both"` para el mod `ferroloom` tras el hallazgo de logging.

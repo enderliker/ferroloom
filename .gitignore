@@ -1,0 +1,10 @@
+# Checkouts de referencia de solo lectura (no forman parte del repo)
+/horizon/
+/horizon-mod-template/
+/fabric-loader/
+/fabric-api/
+
+# Artefactos de build futuros
+/target/
+/build/
+/runtime/
