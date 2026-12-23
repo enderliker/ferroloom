@@ -10,10 +10,12 @@ Este repositorio contiene el **primer hito**:
 
 - Mod nativo Horizon `ferroloom` (`horizon-mod.toml`, `src/`), con `id = "ferroloom"` y
   `side = "both"`.
-- Bridge Java (`bridge/`) con protocolo NDJSON v2 por stdout, logs por stderr y cierre
-  por `shutdown`/EOF; API Java mínima `dev.ferroloom.api` para comandos.
+- Bridge Java (`bridge/`) con protocolo NDJSON v3 por stdout, logs por stderr y cierre
+  por `shutdown`/EOF; API Java mínima `dev.ferroloom.api` para comandos y eventos de
+  entrada/salida de jugadores.
 - Mod Fabric de ejemplo (`examples/fabric-mod/`) que registra el comando `/floom hello
-  <nombre>` y responde en el chat (`/floom hello Ender` → `Hello, Ender!`).
+  <nombre>` (`/floom hello Ender` → `Hello, Ender!`) y saluda en el chat al entrar al
+  mundo (`Welcome, <jugador>!`).
 - Scripts de descarga/compilación/pruebas/instalación en `tools/` y tests en Rust/Java.
 
 Detalle de arquitectura, decisiones y verificaciones: [`PLAN.md`](PLAN.md) y
@@ -107,13 +109,14 @@ cargo horizon-mod check target/horizon-mod/ferroloom.hmod
 
 Resultados esperados:
 
-- `tools/test_bridge.py`: `All 6 bridge tests passed.`
-- `cargo test`: 28 tests pasan. Los tests de integración
-  `full_flow_with_example_mod_logs_and_shuts_down_cleanly` y
-  `full_flow_command_round_trip_with_example_mod` lanzan la JVM real y necesitan los
-  artefactos de los pasos 2–3 (`runtime/`, `build/bridge/ferroloom-bridge.jar`,
-  `examples/fabric-mod/build/ferroloom-example.jar`), por eso se ejecutan después de
-  compilarlos.
+- `tools/test_bridge.py`: `All 8 bridge tests passed.`
+- `cargo test`: 36 tests pasan. Los tests de integración
+  `full_flow_with_example_mod_logs_and_shuts_down_cleanly`,
+  `full_flow_command_round_trip_with_example_mod` y
+  `full_flow_player_join_event_before_ready_with_example_mod` lanzan la JVM real y
+  necesitan los artefactos de los pasos 2–3 (`runtime/`,
+  `build/bridge/ferroloom-bridge.jar`, `examples/fabric-mod/build/ferroloom-example.jar`),
+  por eso se ejecutan después de compilarlos.
 - `cargo horizon-mod build`: `Built ./target/horizon-mod/ferroloom.hmod`.
 - `cargo horizon-mod check target/horizon-mod/ferroloom.hmod`: reporta
   `ferroloom 0.1.0 (native-mod, format native-1/c666da0.../4b21053b..., for 26.3)`.
@@ -195,6 +198,16 @@ comandos de Cargo.
    está caído, el comando responde `[FerroLoom] no disponible`; con el pool Java lleno
    responde `[FerroLoom] ocupado`.
 
+   Al entrar al mundo, `ferroloom-example` recibe el evento `player_join` y su saludo
+   `Welcome, <jugador>!` aparece en el chat. Los eventos de entrada/salida se registran
+   con `FerroLoomEvents.onPlayerJoin(...)` / `onPlayerLeave(...)` desde `onInitialize()`;
+   cada entrada tiene un `playerSessionId()` y las respuestas de una sesión anterior se
+   descartan aunque el UUID vuelva a entrar. Los eventos anteriores a que Java esté listo
+   se retienen en una cola acotada y se envían en orden al recibir `ready` (si la cola se
+   llena se registra cuántos eventos se descartaron). Los handlers de eventos corren en
+   un hilo daemon separado de los comandos, con cola acotada (`BUSY` si se llena), para
+   que un handler colgado no bloquee el servidor ni los comandos.
+
 ## Verificación headless (opcional, para CI o pruebas sin ventana)
 
 Necesita recursos de Minecraft 26.3 preparados. Se pueden preparar desde una
@@ -249,7 +262,7 @@ src/                    # lib.rs, config.rs, ipc.rs, bridge.rs y tests Rust
 bridge/                 # bridge Java (protocolo NDJSON, launcher sin Knot/Mixin)
 examples/fabric-mod/    # mod Fabric de ejemplo (ferroloom-example)
 tools/                  # fetch_jvm_libs.py, build_*.py, test_bridge.py, install_dev.py
-tests/fixtures/         # fixtures Java usados por test_bridge.py
+tests/fixtures/         # fixtures Java usados por test_bridge.py (commands, events, ...)
 docs/                   # notas de verificación por tarea (task-1..task-4)
 runtime/, build/, target/, .horizon/, examples/fabric-mod/build/  # generados/ignorados
 ```

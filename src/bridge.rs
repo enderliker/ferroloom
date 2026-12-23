@@ -15,13 +15,18 @@ use std::time::{Duration, Instant};
 use mod_api::CommandReplyHandle;
 
 use crate::config::Config;
-use crate::ipc::{self, CommandResponse, Event, LogLevel};
+use crate::ipc::{self, CommandResponse, Event, EventResponse, LogLevel, PlayerEventKind};
 
 pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+pub const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_IN_FLIGHT_COMMANDS: usize = 32;
 pub const MAX_COMMAND_DELIVERIES_PER_TICK: usize = 32;
+pub const MAX_IN_FLIGHT_EVENTS: usize = 32;
+pub const MAX_EVENT_DELIVERIES_PER_TICK: usize = 32;
 const COMMAND_DELIVERIES_MAX: usize = 64;
+const EVENT_DELIVERIES_MAX: usize = 64;
+const PRE_READY_EVENTS_MAX: usize = 64;
 const OUTBOUND_MAX_LINES: usize = 64;
 const BUFFER_MAX_LINES: usize = 1024;
 const BUFFER_MAX_BYTES: usize = 256 * 1024;
@@ -77,6 +82,115 @@ impl CommandState {
             deliveries: VecDeque::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventDelivery {
+    pub kind: PlayerEventKind,
+    pub player_session: u64,
+    pub player_uuid: u128,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventSubmitError {
+    Unavailable,
+    UnsupportedProtocol,
+    NoSession,
+    Busy,
+}
+
+#[derive(Debug, Clone)]
+struct QueuedEvent {
+    id: u64,
+    kind: PlayerEventKind,
+    player_session: u64,
+    uuid: u128,
+    name: String,
+}
+
+#[derive(Debug)]
+struct PendingEvent {
+    kind: PlayerEventKind,
+    player_session: u64,
+    uuid: u128,
+    deadline: Instant,
+    world_session: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PlayerSessionRecord {
+    id: u64,
+    active: bool,
+}
+
+struct EventState {
+    next_id: u64,
+    next_player_session: u64,
+    world_session: u64,
+    session_open: bool,
+    pre_ready: VecDeque<QueuedEvent>,
+    pre_ready_dropped: u64,
+    pending: HashMap<u64, PendingEvent>,
+    deliveries: VecDeque<EventDelivery>,
+    player_sessions: HashMap<u128, PlayerSessionRecord>,
+    unsupported_warned: bool,
+}
+
+impl EventState {
+    fn new() -> Self {
+        Self {
+            next_id: 1,
+            next_player_session: 1,
+            world_session: 0,
+            session_open: false,
+            pre_ready: VecDeque::new(),
+            pre_ready_dropped: 0,
+            pending: HashMap::new(),
+            deliveries: VecDeque::new(),
+            player_sessions: HashMap::new(),
+            unsupported_warned: false,
+        }
+    }
+
+    fn next_id(&mut self) -> u64 {
+        next_nonzero(&mut self.next_id)
+    }
+
+    fn next_player_session(&mut self) -> u64 {
+        next_nonzero(&mut self.next_player_session)
+    }
+
+    fn note_player_event(&mut self, kind: PlayerEventKind, uuid: u128) -> u64 {
+        match kind {
+            PlayerEventKind::Join => {
+                let id = self.next_player_session();
+                self.player_sessions
+                    .insert(uuid, PlayerSessionRecord { id, active: true });
+                id
+            }
+            PlayerEventKind::Leave => {
+                if let Some(record) = self.player_sessions.get_mut(&uuid) {
+                    record.active = false;
+                    record.id
+                } else {
+                    let id = self.next_player_session();
+                    self.player_sessions
+                        .insert(uuid, PlayerSessionRecord { id, active: false });
+                    id
+                }
+            }
+        }
+    }
+}
+
+fn next_nonzero(counter: &mut u64) -> u64 {
+    let value = *counter;
+    *counter = counter.wrapping_add(1);
+    if *counter == 0 {
+        *counter = 1;
+    }
+    value
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,6 +413,7 @@ pub struct BridgeRuntime {
     shutdown_requested: AtomicBool,
     protocol: AtomicU64,
     commands: Mutex<CommandState>,
+    events: Mutex<EventState>,
     control: Mutex<Option<Arc<ProcessControl>>>,
 }
 
@@ -317,6 +432,7 @@ impl BridgeRuntime {
             shutdown_requested: AtomicBool::new(false),
             protocol: AtomicU64::new(0),
             commands: Mutex::new(CommandState::new()),
+            events: Mutex::new(EventState::new()),
             control: Mutex::new(None),
         }
     }
@@ -438,22 +554,42 @@ impl BridgeRuntime {
         self.protocol.load(Ordering::SeqCst)
     }
 
-    /// Marks the start of a new world/server session; pending command replies from an
-    /// earlier world are discarded and ids continue increasing (never reused).
+    /// Marks the start of a new world/server session; pending command/event replies from
+    /// an earlier world are discarded and ids continue increasing (never reused).
     pub fn begin_server_session(&self) {
-        let mut commands = lock(&self.commands);
-        commands.session = commands.session.wrapping_add(1);
-        commands.session_open = true;
-        commands.pending.clear();
-        commands.deliveries.clear();
+        {
+            let mut commands = lock(&self.commands);
+            commands.session = commands.session.wrapping_add(1);
+            commands.session_open = true;
+            commands.pending.clear();
+            commands.deliveries.clear();
+        }
+        let mut events = lock(&self.events);
+        events.world_session = events.world_session.wrapping_add(1);
+        events.session_open = true;
+        events.pending.clear();
+        events.deliveries.clear();
+        events.pre_ready.clear();
+        events.pre_ready_dropped = 0;
+        events.player_sessions.clear();
+        events.unsupported_warned = false;
     }
 
     /// Marks the world/server session closed and drops every pending or undelivered reply.
     pub fn end_server_session(&self) {
-        let mut commands = lock(&self.commands);
-        commands.session_open = false;
-        commands.pending.clear();
-        commands.deliveries.clear();
+        {
+            let mut commands = lock(&self.commands);
+            commands.session_open = false;
+            commands.pending.clear();
+            commands.deliveries.clear();
+        }
+        let mut events = lock(&self.events);
+        events.session_open = false;
+        events.pending.clear();
+        events.deliveries.clear();
+        events.pre_ready.clear();
+        events.pre_ready_dropped = 0;
+        events.player_sessions.clear();
     }
 
     /// Checks whether a new command can be sent without waiting or detaching a reply handle.
@@ -461,7 +597,7 @@ impl BridgeRuntime {
         if self.state() != BridgeState::Ready {
             return Err(CommandSubmitError::Unavailable);
         }
-        if self.protocol() < ipc::PROTOCOL_VERSION {
+        if self.protocol() < ipc::COMMAND_PROTOCOL_VERSION {
             return Err(CommandSubmitError::UnsupportedProtocol);
         }
         let commands = lock(&self.commands);
@@ -492,7 +628,7 @@ impl BridgeRuntime {
         if self.state() != BridgeState::Ready {
             return Err(CommandSubmitError::Unavailable);
         }
-        if self.protocol() < ipc::PROTOCOL_VERSION {
+        if self.protocol() < ipc::COMMAND_PROTOCOL_VERSION {
             return Err(CommandSubmitError::UnsupportedProtocol);
         }
         let control = lock(&self.control)
@@ -527,6 +663,344 @@ impl BridgeRuntime {
             return Err(CommandSubmitError::Busy);
         }
         Ok(id)
+    }
+
+    /// Records a player join/leave and queues it for Java. Never blocks the server:
+    /// before ready it goes into a bounded FIFO backlog; after ready it goes to the
+    /// outbound writer queue. Player entry sessions are assigned monotonically here.
+    pub fn submit_player_event(
+        &self,
+        kind: PlayerEventKind,
+        uuid: u128,
+        name: &str,
+    ) -> Result<u64, EventSubmitError> {
+        let state = self.state();
+        let protocol = self.protocol();
+        let control = lock(&self.control).clone();
+        let name = ipc::normalize_reply_text(name, ipc::MAX_PLAYER_NAME_BYTES).0;
+        let mut overflow_notice = None;
+        let mut warning = None;
+        let result = {
+            let mut events = lock(&self.events);
+            if !events.session_open {
+                Err(EventSubmitError::NoSession)
+            } else if matches!(state, BridgeState::Failed | BridgeState::Stopped) {
+                Err(EventSubmitError::Unavailable)
+            } else if state == BridgeState::Ready && protocol < ipc::EVENT_PROTOCOL_VERSION {
+                if !events.unsupported_warned {
+                    events.unsupported_warned = true;
+                    warning = Some(
+                        "bridge protocol does not support player events; events will be dropped"
+                            .to_owned(),
+                    );
+                }
+                Err(EventSubmitError::UnsupportedProtocol)
+            } else {
+                let id = events.next_id();
+                let player_session = events.note_player_event(kind, uuid);
+                let queued = QueuedEvent {
+                    id,
+                    kind,
+                    player_session,
+                    uuid,
+                    name,
+                };
+                if state != BridgeState::Ready {
+                    if events.pre_ready.len() >= PRE_READY_EVENTS_MAX {
+                        events.pre_ready.pop_front();
+                        events.pre_ready_dropped += 1;
+                        overflow_notice = Some(events.pre_ready_dropped);
+                    }
+                    events.pre_ready.push_back(queued);
+                    Ok(id)
+                } else if events.pending.len() >= MAX_IN_FLIGHT_EVENTS
+                    || events.deliveries.len() >= EVENT_DELIVERIES_MAX
+                {
+                    Err(EventSubmitError::Busy)
+                } else if let Some(control) = control {
+                    let line = ipc::encode_event_request(
+                        id,
+                        kind,
+                        player_session,
+                        &ipc::format_uuid(uuid),
+                        &queued.name,
+                    );
+                    let world_session = events.world_session;
+                    events.pending.insert(
+                        id,
+                        PendingEvent {
+                            kind,
+                            player_session,
+                            uuid,
+                            deadline: Instant::now() + EVENT_TIMEOUT,
+                            world_session,
+                        },
+                    );
+                    if control.try_enqueue_request(line).is_err() {
+                        events.pending.remove(&id);
+                        Err(EventSubmitError::Busy)
+                    } else {
+                        Ok(id)
+                    }
+                } else {
+                    Err(EventSubmitError::Unavailable)
+                }
+            }
+        };
+        if let Some(count) = overflow_notice {
+            self.push_log(
+                LogLevel::Warn,
+                format!("player event queue before ready full: {count} event(s) dropped"),
+            );
+        }
+        if let Some(warning) = warning {
+            self.push_log(LogLevel::Warn, warning);
+        }
+        result
+    }
+
+    /// Flushes the pre-ready player-event backlog in order once the bridge is ready
+    /// and speaks protocol >= 3. Called on the supervisor thread, never blocks on Java.
+    pub fn flush_pre_ready_events(&self) {
+        let protocol = self.protocol();
+        let control = lock(&self.control).clone();
+        let mut warning = None;
+        let mut events = lock(&self.events);
+        if !events.session_open {
+            events.pre_ready.clear();
+            return;
+        }
+        if protocol < ipc::EVENT_PROTOCOL_VERSION {
+            let queued = events.pre_ready.len();
+            events.pre_ready.clear();
+            if !events.unsupported_warned && queued > 0 {
+                events.unsupported_warned = true;
+                warning = Some(format!(
+                    "bridge protocol does not support player events; {queued} queued event(s) dropped"
+                ));
+            }
+            drop(events);
+            if let Some(warning) = warning {
+                self.push_log(LogLevel::Warn, warning);
+            }
+            return;
+        }
+        let Some(control) = control else {
+            events.pre_ready.clear();
+            return;
+        };
+        let world_session = events.world_session;
+        let mut dropped = 0usize;
+        while let Some(queued) = events.pre_ready.pop_front() {
+            if events.pending.len() >= MAX_IN_FLIGHT_EVENTS
+                || events.deliveries.len() >= EVENT_DELIVERIES_MAX
+            {
+                dropped += 1;
+                continue;
+            }
+            let line = ipc::encode_event_request(
+                queued.id,
+                queued.kind,
+                queued.player_session,
+                &ipc::format_uuid(queued.uuid),
+                &queued.name,
+            );
+            events.pending.insert(
+                queued.id,
+                PendingEvent {
+                    kind: queued.kind,
+                    player_session: queued.player_session,
+                    uuid: queued.uuid,
+                    deadline: Instant::now() + EVENT_TIMEOUT,
+                    world_session,
+                },
+            );
+            if control.try_enqueue_request(line).is_err() {
+                events.pending.remove(&queued.id);
+                dropped += 1;
+            }
+        }
+        if dropped > 0 {
+            warning = Some(format!(
+                "player event backlog: {dropped} event(s) dropped while flushing before ready"
+            ));
+        }
+        drop(events);
+        if let Some(warning) = warning {
+            self.push_log(LogLevel::Warn, warning);
+        }
+    }
+
+    fn handle_event_response(&self, response: EventResponse) {
+        let id = response.id();
+        let mut warning: Option<String> = None;
+        let mut events = lock(&self.events);
+        let Some(pending) = events.pending.remove(&id) else {
+            drop(events);
+            self.push_log(
+                LogLevel::Info,
+                format!("player event response ignored: id={id} (late or unknown)"),
+            );
+            return;
+        };
+        if !events.session_open || pending.world_session != events.world_session {
+            drop(events);
+            self.push_log(
+                LogLevel::Info,
+                format!("player event response ignored: id={id} (session closed)"),
+            );
+            return;
+        }
+        let current = match events.player_sessions.get(&pending.uuid) {
+            Some(record) => {
+                record.id == pending.player_session
+                    && record.active == (pending.kind == PlayerEventKind::Join)
+            }
+            None => false,
+        };
+        if !current {
+            let kind = pending.kind;
+            let player_session = pending.player_session;
+            drop(events);
+            self.push_log(
+                LogLevel::Info,
+                format!(
+                    "player event response ignored: id={id} event={} playerSession={player_session} (stale session)",
+                    kind.label()
+                ),
+            );
+            return;
+        }
+        match response {
+            EventResponse::Ok { messages, .. } => {
+                for raw in messages {
+                    let (text, was_truncated) =
+                        ipc::normalize_reply_text(&raw, ipc::MAX_REPLY_BYTES);
+                    if was_truncated {
+                        warning = Some(format!(
+                            "player event response id={id} truncated to fit chat limit"
+                        ));
+                    }
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if events.deliveries.len() >= EVENT_DELIVERIES_MAX {
+                        warning = Some(format!(
+                            "player event delivery queue full; dropping id={id}"
+                        ));
+                        break;
+                    }
+                    events.deliveries.push_back(EventDelivery {
+                        kind: pending.kind,
+                        player_session: pending.player_session,
+                        player_uuid: pending.uuid,
+                        text,
+                    });
+                }
+            }
+            EventResponse::Error { code, message, .. } => {
+                let (code, _) = ipc::normalize_reply_text(&code, 64);
+                let (message, _) = ipc::normalize_reply_text(&message, ipc::MAX_ERROR_BYTES);
+                let code = if code.is_empty() {
+                    "ERROR".to_owned()
+                } else {
+                    code
+                };
+                warning = Some(if message.is_empty() {
+                    format!(
+                        "player event handler error: id={id} event={} code={code}",
+                        pending.kind.label()
+                    )
+                } else {
+                    format!(
+                        "player event handler error: id={id} event={} code={code}: {message}",
+                        pending.kind.label()
+                    )
+                });
+            }
+        }
+        drop(events);
+        if let Some(warning) = warning {
+            self.push_log(LogLevel::Warn, warning);
+        }
+    }
+
+    /// Moves expired events out of pending and returns up to `max` deliveries for the
+    /// server thread. Events have no chat error path: timeouts only log a warning.
+    pub fn drain_event_work(&self, now: Instant, max: usize) -> Vec<EventDelivery> {
+        let mut events = lock(&self.events);
+        if !events.session_open {
+            events.pending.clear();
+            events.deliveries.clear();
+            return Vec::new();
+        }
+        let expired: Vec<u64> = events
+            .pending
+            .iter()
+            .filter(|(_, pending)| pending.deadline <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut timeouts = Vec::with_capacity(expired.len());
+        for id in expired {
+            if let Some(pending) = events.pending.remove(&id) {
+                timeouts.push(format!(
+                    "player event timed out: id={id} event={} playerSession={}",
+                    pending.kind.label(),
+                    pending.player_session
+                ));
+            }
+        }
+        let mut out = Vec::new();
+        let mut stale = 0usize;
+        while out.len() < max {
+            let Some(delivery) = events.deliveries.pop_front() else {
+                break;
+            };
+            let current = match events.player_sessions.get(&delivery.player_uuid) {
+                Some(record) => {
+                    record.id == delivery.player_session
+                        && record.active == (delivery.kind == PlayerEventKind::Join)
+                }
+                None => false,
+            };
+            if current {
+                out.push(delivery);
+            } else {
+                stale += 1;
+            }
+        }
+        drop(events);
+        for line in timeouts {
+            self.push_log(LogLevel::Warn, line);
+        }
+        if stale > 0 {
+            self.push_log(
+                LogLevel::Info,
+                format!("player event delivery discarded: {stale} stale session(s)"),
+            );
+        }
+        out
+    }
+
+    /// Drops pending/backlogged events when the bridge JVM exits or fails.
+    fn fail_pending_events(&self) {
+        let mut events = lock(&self.events);
+        let pending = events.pending.len();
+        let backlog = events.pre_ready.len();
+        events.pending.clear();
+        events.deliveries.clear();
+        events.pre_ready.clear();
+        events.player_sessions.clear();
+        events.session_open = false;
+        drop(events);
+        if pending > 0 || backlog > 0 {
+            self.push_log(
+                LogLevel::Warn,
+                format!(
+                    "player events discarded on bridge exit: {pending} pending, {backlog} before ready"
+                ),
+            );
+        }
     }
 
     fn handle_command_response(&self, response: CommandResponse) {
@@ -935,6 +1409,7 @@ fn supervise_child(
     control.close_stdin();
     let _ = writer.join();
     runtime.fail_pending_commands("[FerroLoom] El bridge Java se cerró antes de responder");
+    runtime.fail_pending_events();
 
     let status_text = match child_status {
         Some(status) => describe_status(&status),
@@ -1153,6 +1628,9 @@ fn handle_protocol_line(line: &str, runtime: &BridgeRuntime, protocol: &mut Prot
                     runtime.set_state(BridgeState::Ready);
                 }
                 runtime.push_log(LogLevel::Info, format!("bridge ready (mods={mods})"));
+                if !protocol.had_error {
+                    runtime.flush_pre_ready_events();
+                }
             }
             Event::Error {
                 code,
@@ -1179,6 +1657,7 @@ fn handle_protocol_line(line: &str, runtime: &BridgeRuntime, protocol: &mut Prot
                 runtime.request_shutdown();
             }
             Event::CommandResponse(response) => runtime.handle_command_response(response),
+            Event::EventResponse(response) => runtime.handle_event_response(response),
             Event::Unknown { kind } => {
                 runtime.push_log(LogLevel::Info, format!("bridge event: {kind}"));
             }
@@ -1488,9 +1967,10 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn spawn_fake_protocol_bridge(
+    fn spawn_fake_protocol_bridge_with_protocol(
         temp: &TempDir,
         label: &str,
+        protocol: u64,
         body: &str,
     ) -> (Arc<BridgeRuntime>, JoinHandle<()>) {
         let bridge_dir = temp.path().join("bridge");
@@ -1498,7 +1978,7 @@ mod tests {
         std::fs::write(bridge_dir.join("ferroloom-bridge.jar"), b"").unwrap();
         let java = temp.path().join(format!("java-{label}"));
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' '{{\"type\":\"hello\",\"protocol\":2,\"bridge\":\"fake\",\"java\":\"25\",\"fabricLoader\":\"0.20.1\"}}' '{{\"type\":\"ready\",\"mods\":0}}'\n{body}\n"
+            "#!/bin/sh\nprintf '%s\\n' '{{\"type\":\"hello\",\"protocol\":{protocol},\"bridge\":\"fake\",\"java\":\"25\",\"fabricLoader\":\"0.20.1\"}}' '{{\"type\":\"ready\",\"mods\":0}}'\n{body}\n"
         );
         write_script(&java, &script);
         let config = fake_config(temp, java, bridge_dir);
@@ -1507,6 +1987,15 @@ mod tests {
             .expect("spawn fake bridge");
         assert!(runtime.wait_for_ready(Duration::from_secs(3)));
         (runtime, handle)
+    }
+
+    #[cfg(unix)]
+    fn spawn_fake_protocol_bridge(
+        temp: &TempDir,
+        label: &str,
+        body: &str,
+    ) -> (Arc<BridgeRuntime>, JoinHandle<()>) {
+        spawn_fake_protocol_bridge_with_protocol(temp, label, 2, body)
     }
 
     #[cfg(unix)]
@@ -1696,5 +2185,325 @@ mod tests {
             ),
             Err(CommandSubmitError::Unavailable)
         );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn pre_ready_player_events_are_flushed_in_order_once_after_ready() {
+        let temp = TempDir::new("pre-ready-events");
+        let bridge_dir = temp.path().join("bridge");
+        std::fs::create_dir_all(&bridge_dir).unwrap();
+        std::fs::write(bridge_dir.join("ferroloom-bridge.jar"), b"").unwrap();
+        let gate = temp.path().join("ready.gate");
+        let events_file = temp.path().join("events.jsonl");
+        std::fs::write(&events_file, "").unwrap();
+        let java = temp.path().join("java-pre-ready");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' '{{\"type\":\"hello\",\"protocol\":3,\"bridge\":\"fake\",\"java\":\"25\",\"fabricLoader\":\"0.20.1\"}}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nprintf '%s\\n' '{{\"type\":\"ready\",\"mods\":0}}'\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '{}'\n  case \"$line\" in *'\"shutdown\"'*) exit 0;; esac\ndone\n",
+            gate.display(),
+            events_file.display()
+        );
+        write_script(&java, &script);
+        let config = fake_config(&temp, java, bridge_dir);
+        let runtime = Arc::new(BridgeRuntime::new());
+        let handle = spawn_supervisor(config, runtime.clone(), Duration::from_millis(250))
+            .expect("spawn gated fake bridge");
+
+        runtime.begin_server_session();
+        assert_eq!(runtime.state(), BridgeState::Starting);
+        let uuid = 0x069a79f4_44e9_4726_a5be_fca90e38aaf5;
+        let join_id = runtime
+            .submit_player_event(PlayerEventKind::Join, uuid, "Ender")
+            .expect("queue join before ready");
+        let leave_id = runtime
+            .submit_player_event(PlayerEventKind::Leave, uuid, "Ender")
+            .expect("queue leave before ready");
+        assert_eq!((join_id, leave_id), (1, 2));
+        assert_eq!(std::fs::read_to_string(&events_file).unwrap(), "");
+
+        std::fs::write(&gate, "go").unwrap();
+        assert!(runtime.wait_for_ready(Duration::from_secs(3)));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let contents = loop {
+            let text = std::fs::read_to_string(&events_file).unwrap();
+            if text.lines().count() >= 2 || Instant::now() >= deadline {
+                break text;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        let lines: Vec<&str> = contents.lines().collect();
+        assert_eq!(lines.len(), 2, "unexpected event lines: {contents}");
+        assert!(
+            lines[0].contains(
+                r#""type":"event_request","id":1,"event":"player_join","playerSession":1"#
+            ),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains(r#""uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5""#),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains(
+                r#""type":"event_request","id":2,"event":"player_leave","playerSession":1"#
+            ),
+            "{}",
+            lines[1]
+        );
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            std::fs::read_to_string(&events_file)
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+
+        finish_fake_bridge(&runtime, handle);
+    }
+
+    #[test]
+    fn pre_ready_event_queue_overflow_logs_dropped_count() {
+        let runtime = BridgeRuntime::new();
+        runtime.begin_server_session();
+        let started = Instant::now();
+        for index in 0..(PRE_READY_EVENTS_MAX + 3) {
+            let id = runtime
+                .submit_player_event(PlayerEventKind::Join, index as u128 + 1, "Player")
+                .expect("queue event");
+            assert_eq!(id, index as u64 + 1);
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "queueing pre-ready events blocked"
+        );
+        let logs = runtime.drain_logs();
+        let overflow: Vec<&LogEntry> = logs
+            .iter()
+            .filter(|entry| entry.line.contains("player event queue before ready full"))
+            .collect();
+        assert_eq!(overflow.len(), 3);
+        assert!(
+            overflow
+                .iter()
+                .any(|entry| entry.line.contains("3 event(s) dropped"))
+        );
+        runtime.end_server_session();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rapid_leave_and_rejoin_discards_old_session_responses() {
+        let temp = TempDir::new("rejoin");
+        let bridge_dir = temp.path().join("bridge");
+        std::fs::create_dir_all(&bridge_dir).unwrap();
+        std::fs::write(bridge_dir.join("ferroloom-bridge.jar"), b"").unwrap();
+        let events_file = temp.path().join("events.jsonl");
+        std::fs::write(&events_file, "").unwrap();
+        let java = temp.path().join("java-rejoin");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' '{{\"type\":\"hello\",\"protocol\":3,\"bridge\":\"fake\",\"java\":\"25\",\"fabricLoader\":\"0.20.1\"}}' '{{\"type\":\"ready\",\"mods\":0}}'\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '{}'\n  case \"$line\" in *'\"shutdown\"'*) exit 0;; esac\ndone\n",
+            events_file.display()
+        );
+        write_script(&java, &script);
+        let config = fake_config(&temp, java, bridge_dir);
+        let runtime = Arc::new(BridgeRuntime::new());
+        let handle = spawn_supervisor(config, runtime.clone(), Duration::from_millis(250))
+            .expect("spawn fake bridge");
+        assert!(runtime.wait_for_ready(Duration::from_secs(3)));
+        runtime.begin_server_session();
+        let uuid = 0x069a79f4_44e9_4726_a5be_fca90e38aaf5;
+        let join1 = runtime
+            .submit_player_event(PlayerEventKind::Join, uuid, "Ender")
+            .unwrap();
+        let leave1 = runtime
+            .submit_player_event(PlayerEventKind::Leave, uuid, "Ender")
+            .unwrap();
+        let join2 = runtime
+            .submit_player_event(PlayerEventKind::Join, uuid, "Ender")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let contents = loop {
+            let text = std::fs::read_to_string(&events_file).unwrap();
+            if text.lines().count() >= 3 || Instant::now() >= deadline {
+                break text;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        let lines: Vec<&str> = contents.lines().collect();
+        assert_eq!(lines.len(), 3, "{contents}");
+        assert!(
+            lines[0].contains(r#""event":"player_join","playerSession":1"#),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains(r#""event":"player_leave","playerSession":1"#),
+            "{}",
+            lines[1]
+        );
+        assert!(
+            lines[2].contains(r#""event":"player_join","playerSession":2"#),
+            "{}",
+            lines[2]
+        );
+
+        runtime.handle_event_response(EventResponse::Ok {
+            id: join1,
+            messages: vec!["stale join".to_owned()],
+        });
+        assert!(runtime.drain_event_work(Instant::now(), 32).is_empty());
+        runtime.handle_event_response(EventResponse::Ok {
+            id: leave1,
+            messages: vec!["stale leave".to_owned()],
+        });
+        assert!(runtime.drain_event_work(Instant::now(), 32).is_empty());
+        let logs = runtime.drain_logs();
+        assert!(
+            logs.iter()
+                .filter(|entry| entry.line.contains("stale session"))
+                .count()
+                >= 2,
+            "expected stale session discards: {logs:#?}"
+        );
+
+        runtime.handle_event_response(EventResponse::Ok {
+            id: join2,
+            messages: vec!["fresh join".to_owned()],
+        });
+        let deliveries = runtime.drain_event_work(Instant::now(), 32);
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].kind, PlayerEventKind::Join);
+        assert_eq!(deliveries[0].player_uuid, uuid);
+        assert_eq!(deliveries[0].text, "fresh join");
+
+        let leave2 = runtime
+            .submit_player_event(PlayerEventKind::Leave, uuid, "Ender")
+            .unwrap();
+        runtime.handle_event_response(EventResponse::Ok {
+            id: leave2,
+            messages: vec!["fresh leave".to_owned()],
+        });
+        let deliveries = runtime.drain_event_work(Instant::now(), 32);
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].kind, PlayerEventKind::Leave);
+        assert_eq!(deliveries[0].text, "fresh leave");
+
+        // Also discard an already-queued delivery if the player leaves and rejoins
+        // before server_tick drains it.
+        let join3 = runtime
+            .submit_player_event(PlayerEventKind::Join, uuid, "Ender")
+            .unwrap();
+        runtime.handle_event_response(EventResponse::Ok {
+            id: join3,
+            messages: vec!["queued stale join".to_owned()],
+        });
+        runtime
+            .submit_player_event(PlayerEventKind::Leave, uuid, "Ender")
+            .unwrap();
+        runtime
+            .submit_player_event(PlayerEventKind::Join, uuid, "Ender")
+            .unwrap();
+        assert!(runtime.drain_event_work(Instant::now(), 32).is_empty());
+        let logs = runtime.drain_logs();
+        assert!(
+            logs.iter()
+                .any(|entry| entry.line.contains("stale session(s)")),
+            "expected stale delivery discard: {logs:#?}"
+        );
+        finish_fake_bridge(&runtime, handle);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_world_discards_pending_events_and_ignores_old_responses() {
+        let temp = TempDir::new("event-session");
+        let (runtime, handle) = spawn_fake_protocol_bridge_with_protocol(
+            &temp,
+            "event-session",
+            3,
+            READ_UNTIL_SHUTDOWN,
+        );
+        runtime.begin_server_session();
+        let uuid = 0x069a79f4_44e9_4726_a5be_fca90e38aaf5;
+        let first = runtime
+            .submit_player_event(PlayerEventKind::Join, uuid, "Ender")
+            .unwrap();
+        runtime.end_server_session();
+        runtime.handle_event_response(EventResponse::Ok {
+            id: first,
+            messages: vec!["old world".to_owned()],
+        });
+        assert!(runtime.drain_event_work(Instant::now(), 32).is_empty());
+
+        runtime.begin_server_session();
+        let second = runtime
+            .submit_player_event(PlayerEventKind::Join, uuid, "Ender")
+            .unwrap();
+        assert!(
+            second > first,
+            "event ids must not be reused between worlds"
+        );
+        runtime.handle_event_response(EventResponse::Ok {
+            id: first,
+            messages: vec!["stale after new world".to_owned()],
+        });
+        assert!(runtime.drain_event_work(Instant::now(), 32).is_empty());
+        runtime.handle_event_response(EventResponse::Ok {
+            id: second,
+            messages: vec!["Welcome again".to_owned()],
+        });
+        let deliveries = runtime.drain_event_work(Instant::now(), 32);
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].text, "Welcome again");
+        let logs = runtime.drain_logs();
+        assert!(
+            logs.iter()
+                .any(|entry| entry.line.contains("player event response ignored")),
+            "expected ignored old-world response: {logs:#?}"
+        );
+        finish_fake_bridge(&runtime, handle);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn event_response_timeout_logs_and_ignores_late_reply() {
+        let temp = TempDir::new("event-timeout");
+        let (runtime, handle) = spawn_fake_protocol_bridge_with_protocol(
+            &temp,
+            "event-timeout",
+            3,
+            READ_UNTIL_SHUTDOWN,
+        );
+        runtime.begin_server_session();
+        let id = runtime
+            .submit_player_event(
+                PlayerEventKind::Join,
+                0x069a79f4_44e9_4726_a5be_fca90e38aaf5,
+                "Ender",
+            )
+            .unwrap();
+        assert!(runtime.drain_event_work(Instant::now(), 32).is_empty());
+        assert!(
+            runtime
+                .drain_event_work(Instant::now() + Duration::from_secs(10), 32)
+                .is_empty()
+        );
+        runtime.handle_event_response(EventResponse::Ok {
+            id,
+            messages: vec!["late".to_owned()],
+        });
+        assert!(runtime.drain_event_work(Instant::now(), 32).is_empty());
+        let logs = runtime.drain_logs();
+        assert!(
+            logs.iter()
+                .any(|entry| entry.line.contains("player event timed out"))
+        );
+        assert!(
+            logs.iter()
+                .any(|entry| entry.line.contains("player event response ignored"))
+        );
+        finish_fake_bridge(&runtime, handle);
     }
 }

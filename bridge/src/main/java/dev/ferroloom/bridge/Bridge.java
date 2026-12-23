@@ -8,6 +8,8 @@ import com.google.gson.JsonSyntaxException;
 
 import dev.ferroloom.api.CommandHandler;
 import dev.ferroloom.api.CommandRequest;
+import dev.ferroloom.api.PlayerEvent;
+import dev.ferroloom.api.PlayerEventHandler;
 import dev.ferroloom.api.internal.Registry;
 
 import java.io.BufferedInputStream;
@@ -23,6 +25,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
@@ -50,7 +53,7 @@ import org.slf4j.LoggerFactory;
  */
 final class Bridge {
     static final String BRIDGE_VERSION = "0.1.0";
-    static final int PROTOCOL_VERSION = 2;
+    static final int PROTOCOL_VERSION = 3;
     private static final String ENTRYPOINT_STAGE = "main";
     private static final int MAX_PROTOCOL_LINE_BYTES = 16 * 1024;
     private static final int MAX_ARGS_BYTES = 1024;
@@ -59,6 +62,10 @@ final class Bridge {
     private static final int MAX_ERROR_BYTES = 512;
     private static final int COMMAND_POOL_THREADS = 2;
     private static final int COMMAND_QUEUE_CAPACITY = 16;
+    private static final int EVENT_POOL_THREADS = 1;
+    private static final int EVENT_QUEUE_CAPACITY = 32;
+    private static final int MAX_PLAYER_NAME_BYTES = 64;
+    private static final int MAX_EVENT_MESSAGES = 16;
 
     private final BridgeOptions options;
     private final Protocol protocol;
@@ -73,6 +80,18 @@ final class Bridge {
             new ArrayBlockingQueue<>(COMMAND_QUEUE_CAPACITY),
             runnable -> {
                 Thread thread = new Thread(runnable, "ferroloom-command");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.AbortPolicy());
+    private final ThreadPoolExecutor eventPool = new ThreadPoolExecutor(
+            EVENT_POOL_THREADS,
+            EVENT_POOL_THREADS,
+            0L,
+            TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(EVENT_QUEUE_CAPACITY),
+            runnable -> {
+                Thread thread = new Thread(runnable, "ferroloom-event");
                 thread.setDaemon(true);
                 return thread;
             },
@@ -278,6 +297,10 @@ final class Bridge {
                     handleCommandRequest(object);
                     continue;
                 }
+                if ("event_request".equals(type)) {
+                    handleEventRequest(object);
+                    continue;
+                }
 
                 String preview = trimmed.length() > 200 ? trimmed.substring(0, 200) + "..." : trimmed;
                 protocol.error("PROTOCOL", "unknown command: " + preview, null, null, null);
@@ -346,6 +369,111 @@ final class Bridge {
         } catch (RejectedExecutionException e) {
             protocol.commandResponseError(id, "BUSY", "handler pool and queue are full");
         }
+    }
+
+    private void handleEventRequest(JsonObject object) {
+        Long id = parseRequestId(object.get("id"));
+        if (id == null) {
+            logger.warn("Ignoring event_request without a valid positive id");
+            return;
+        }
+
+        PlayerEvent.Kind kind;
+        long playerSession;
+        UUID playerUuid;
+        String playerName;
+        try {
+            String eventName = stringValue(object.get("event"));
+            if ("player_join".equals(eventName)) {
+                kind = PlayerEvent.Kind.JOIN;
+            } else if ("player_leave".equals(eventName)) {
+                kind = PlayerEvent.Kind.LEAVE;
+            } else {
+                throw new IllegalArgumentException("event must be player_join or player_leave");
+            }
+            Long parsedSession = parseRequestId(object.get("playerSession"));
+            if (parsedSession == null) {
+                throw new IllegalArgumentException("playerSession must be a positive integer");
+            }
+            playerSession = parsedSession;
+            JsonElement playerElement = object.get("player");
+            if (playerElement == null || !playerElement.isJsonObject()) {
+                throw new IllegalArgumentException("player must be an object");
+            }
+            JsonObject player = playerElement.getAsJsonObject();
+            String uuidText = stringValue(player.get("uuid"));
+            if (uuidText == null) {
+                throw new IllegalArgumentException("player.uuid must be a string");
+            }
+            try {
+                playerUuid = UUID.fromString(uuidText);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("player.uuid is not a valid UUID");
+            }
+            playerName = stringValue(player.get("name"));
+            if (playerName == null || playerName.isEmpty()) {
+                throw new IllegalArgumentException("player.name must be a non-empty string");
+            }
+            if (playerName.getBytes(StandardCharsets.UTF_8).length > MAX_PLAYER_NAME_BYTES) {
+                throw new IllegalArgumentException("player.name is too long");
+            }
+            if (playerName.codePoints().anyMatch(Character::isISOControl)) {
+                throw new IllegalArgumentException("player.name contains control characters");
+            }
+        } catch (IllegalArgumentException e) {
+            String message = e.getMessage() == null ? "invalid event_request" : e.getMessage();
+            protocol.eventResponseError(id, "BAD_REQUEST", normalize(message, MAX_ERROR_BYTES).text());
+            return;
+        }
+
+        if (!ready.get()) {
+            protocol.eventResponseError(id, "NOT_READY", "bridge is not ready");
+            return;
+        }
+        List<PlayerEventHandler> handlers = Registry.playerEventHandlers(kind);
+        if (handlers.isEmpty()) {
+            protocol.eventResponseOk(id, List.of());
+            return;
+        }
+        PlayerEvent event = new PlayerEvent(id, kind, playerSession, playerUuid, playerName);
+        try {
+            eventPool.execute(() -> executePlayerEvent(handlers, event));
+        } catch (RejectedExecutionException e) {
+            protocol.eventResponseError(id, "BUSY", "event handler pool and queue are full");
+        }
+    }
+
+    private void executePlayerEvent(List<PlayerEventHandler> handlers, PlayerEvent event) {
+        List<String> messages = new ArrayList<>();
+        int budget = MAX_PROTOCOL_LINE_BYTES - 512;
+        int used = 0;
+        for (PlayerEventHandler handler : handlers) {
+            try {
+                String raw = handler.handle(event);
+                if (raw == null) {
+                    continue;
+                }
+                NormalizedText normalized = normalize(raw, MAX_REPLY_BYTES);
+                if (normalized.text().isEmpty()) {
+                    continue;
+                }
+                if (messages.size() >= MAX_EVENT_MESSAGES) {
+                    logger.warn("Player event handler messages exceeded the per-event limit; ignoring extra messages");
+                    break;
+                }
+                int size = Json.quote(normalized.text()).getBytes(StandardCharsets.UTF_8).length + 1;
+                if (used + size > budget) {
+                    logger.warn("Player event handler messages exceeded the response size limit; ignoring extra messages");
+                    break;
+                }
+                messages.add(normalized.text());
+                used += size;
+            } catch (Throwable t) {
+                logger.error("Player event handler failed (event={} id={} player={} session={})",
+                        event.kind(), event.id(), event.playerName(), event.playerSessionId(), t);
+            }
+        }
+        protocol.eventResponseOk(event.id(), messages);
     }
 
     private static Long parseRequestId(JsonElement element) {

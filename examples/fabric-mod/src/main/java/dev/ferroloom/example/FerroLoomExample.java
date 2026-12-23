@@ -1,6 +1,7 @@
 package dev.ferroloom.example;
 
 import dev.ferroloom.api.FerroLoomCommands;
+import dev.ferroloom.api.FerroLoomEvents;
 
 import net.fabricmc.api.ModInitializer;
 
@@ -20,6 +21,10 @@ public final class FerroLoomExample implements ModInitializer {
                 return "Hello!";
             }
             return "Hello, " + name + "!";
+        });
+        FerroLoomEvents.onPlayerJoin(event -> {
+            LOGGER.info("Player {} joined (session {})", event.playerName(), event.playerSessionId());
+            return "Welcome, " + event.playerName() + "!";
         });
         LOGGER.info("FerroLoom example mod initialized (onInitialize)");
     }

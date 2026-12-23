@@ -8,14 +8,19 @@ pub const LOG_PREFIX: &str = "@@FERROLOOM_LOG@@";
 /// Command written to the bridge's stdin to request a clean shutdown.
 pub const SHUTDOWN_COMMAND: &str = "{\"type\":\"shutdown\"}\n";
 
-/// Protocol version that adds command requests and responses.
-pub const PROTOCOL_VERSION: u64 = 2;
+/// Protocol version that added command requests and responses.
+pub const COMMAND_PROTOCOL_VERSION: u64 = 2;
+/// Protocol version that adds player join/leave events.
+pub const EVENT_PROTOCOL_VERSION: u64 = 3;
+/// Current bridge protocol version (commands + player events).
+pub const PROTOCOL_VERSION: u64 = 3;
 pub const MAX_COMMAND_BYTES: usize = 128;
 pub const MAX_ARGS_BYTES: usize = 1024;
 pub const MAX_ARGS_COUNT: usize = 32;
 pub const MAX_PROTOCOL_LINE_BYTES: usize = 16 * 1024;
 pub const MAX_REPLY_BYTES: usize = 4096;
 pub const MAX_ERROR_BYTES: usize = 512;
+pub const MAX_PLAYER_NAME_BYTES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandResponse {
@@ -37,6 +42,63 @@ impl CommandResponse {
             Self::Ok { id, .. } | Self::Error { id, .. } => *id,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerEventKind {
+    Join,
+    Leave,
+}
+
+impl PlayerEventKind {
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Join => "player_join",
+            Self::Leave => "player_leave",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Join => "join",
+            Self::Leave => "leave",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventResponse {
+    Ok {
+        id: u64,
+        messages: Vec<String>,
+    },
+    Error {
+        id: u64,
+        code: String,
+        message: String,
+    },
+}
+
+impl EventResponse {
+    pub fn id(&self) -> u64 {
+        match self {
+            Self::Ok { id, .. } | Self::Error { id, .. } => *id,
+        }
+    }
+}
+
+/// Formats a player UUID (`u128` from the Horizon SDK) as canonical hyphenated UUID.
+pub fn format_uuid(value: u128) -> String {
+    let bytes = value.to_be_bytes();
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +173,29 @@ pub fn validate_command_request(command: &str, args: &[String]) -> Result<(), Re
         }
     }
     Ok(())
+}
+
+/// Encodes one `event_request` NDJSON line (without the trailing newline).
+pub fn encode_event_request(
+    id: u64,
+    kind: PlayerEventKind,
+    player_session: u64,
+    uuid: &str,
+    name: &str,
+) -> String {
+    let mut out = String::new();
+    out.push_str("{\"type\":\"event_request\",\"id\":");
+    out.push_str(&id.to_string());
+    out.push_str(",\"event\":");
+    push_json_string(&mut out, kind.wire_name());
+    out.push_str(",\"playerSession\":");
+    out.push_str(&player_session.to_string());
+    out.push_str(",\"player\":{\"uuid\":");
+    push_json_string(&mut out, uuid);
+    out.push_str(",\"name\":");
+    push_json_string(&mut out, name);
+    out.push_str("}}");
+    out
 }
 
 /// Encodes one `command_request` NDJSON line (without the trailing newline).
@@ -221,6 +306,7 @@ pub enum Event {
         class: Option<String>,
     },
     CommandResponse(CommandResponse),
+    EventResponse(EventResponse),
     Unknown {
         kind: String,
     },
@@ -306,6 +392,28 @@ pub fn parse_event(line: &str) -> Result<Event, ParseError> {
                 }
             }
         }
+        "event_response" => {
+            let id = number_field(&object, "id")?;
+            if id == 0 {
+                return Err(ParseError::new("field \"id\" must be positive"));
+            }
+            match string_field(&object, "status")?.as_str() {
+                "ok" => Event::EventResponse(EventResponse::Ok {
+                    id,
+                    messages: string_array_field(&object, "messages")?,
+                }),
+                "error" => Event::EventResponse(EventResponse::Error {
+                    id,
+                    code: string_field(&object, "code")?,
+                    message: string_field(&object, "message")?,
+                }),
+                other => {
+                    return Err(ParseError::new(format!(
+                        "unknown event_response status {other:?}"
+                    )));
+                }
+            }
+        }
         other => Event::Unknown {
             kind: other.to_owned(),
         },
@@ -356,6 +464,25 @@ fn optional_string_field(
         None | Some(Json::Null) => Ok(None),
         Some(Json::String(value)) => Ok(Some(value.clone())),
         Some(_) => Err(ParseError::new(format!("field {key:?} is not a string"))),
+    }
+}
+
+fn string_array_field(
+    object: &BTreeMap<String, Json>,
+    key: &str,
+) -> Result<Vec<String>, ParseError> {
+    match object.get(key) {
+        Some(Json::Array(values)) => values
+            .iter()
+            .map(|value| match value {
+                Json::String(text) => Ok(text.clone()),
+                _ => Err(ParseError::new(format!(
+                    "field {key:?} must contain only strings"
+                ))),
+            })
+            .collect(),
+        Some(_) => Err(ParseError::new(format!("field {key:?} is not an array"))),
+        None => Err(ParseError::new(format!("missing field {key:?}"))),
     }
 }
 
@@ -814,6 +941,65 @@ mod tests {
         assert!(truncated);
         assert_eq!(long.len(), MAX_REPLY_BYTES);
         assert_eq!(long, format!("{}...", "x".repeat(MAX_REPLY_BYTES - 3)));
+    }
+
+    #[test]
+    fn formats_uuids_and_encodes_event_requests() {
+        assert_eq!(
+            format_uuid(0x069a79f4_44e9_4726_a5be_fca90e38aaf5),
+            "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+        );
+        assert_eq!(
+            encode_event_request(
+                7,
+                PlayerEventKind::Join,
+                3,
+                "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+                "Ender"
+            ),
+            r#"{"type":"event_request","id":7,"event":"player_join","playerSession":3,"player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender"}}"#
+        );
+    }
+
+    #[test]
+    fn parses_event_responses() {
+        assert_eq!(
+            parse_event(
+                r#"{"type":"event_response","id":15,"status":"ok","messages":["Welcome, Ender!","Second"]}"#
+            )
+            .unwrap(),
+            Event::EventResponse(EventResponse::Ok {
+                id: 15,
+                messages: vec!["Welcome, Ender!".to_owned(), "Second".to_owned()],
+            })
+        );
+        assert_eq!(
+            parse_event(r#"{"type":"event_response","id":16,"status":"ok","messages":[]}"#)
+                .unwrap(),
+            Event::EventResponse(EventResponse::Ok {
+                id: 16,
+                messages: Vec::new(),
+            })
+        );
+        assert_eq!(
+            parse_event(
+                r#"{"type":"event_response","id":17,"status":"error","code":"BUSY","message":"full"}"#
+            )
+            .unwrap(),
+            Event::EventResponse(EventResponse::Error {
+                id: 17,
+                code: "BUSY".to_owned(),
+                message: "full".to_owned(),
+            })
+        );
+        assert!(
+            parse_event(r#"{"type":"event_response","id":0,"status":"ok","messages":[]}"#).is_err()
+        );
+        assert!(
+            parse_event(r#"{"type":"event_response","id":1,"status":"ok","messages":[1]}"#)
+                .is_err()
+        );
+        assert!(parse_event(r#"{"type":"event_response","id":1,"status":"ok"}"#).is_err());
     }
 
     #[test]

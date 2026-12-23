@@ -74,6 +74,28 @@ final class Protocol {
                 + ",\"message\":" + Json.quote(message) + "}");
     }
 
+    void eventResponseOk(long id, List<String> messages) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"type\":\"event_response\",\"id\":").append(id);
+        sb.append(",\"status\":\"ok\",\"messages\":[");
+        boolean first = true;
+        for (String message : messages) {
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            sb.append(Json.quote(message));
+        }
+        sb.append("]}");
+        emit(sb.toString());
+    }
+
+    void eventResponseError(long id, String code, String message) {
+        emit("{\"type\":\"event_response\",\"id\":" + id
+                + ",\"status\":\"error\",\"code\":" + Json.quote(code)
+                + ",\"message\":" + Json.quote(message) + "}");
+    }
+
     void error(String code, String message, String modId, String stage, String className) {
         StringBuilder sb = new StringBuilder();
         sb.append("{\"type\":\"error\",\"code\":").append(Json.quote(code));

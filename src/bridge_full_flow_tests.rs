@@ -10,7 +10,7 @@ use crate::bridge::{
     BridgeRuntime, BridgeState, DEFAULT_SHUTDOWN_TIMEOUT, LogEntry, spawn_supervisor,
 };
 use crate::config::Env;
-use crate::ipc::LogLevel;
+use crate::ipc::{LogLevel, PlayerEventKind};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -239,6 +239,83 @@ fn full_flow_command_round_trip_with_example_mod() {
     handle.join().expect("join supervisor");
     assert_eq!(runtime.state(), BridgeState::Stopped);
     let logs = runtime.drain_logs();
+    assert!(
+        !logs.iter().any(|entry| entry.level == LogLevel::Error),
+        "unexpected error logs: {logs:#?}"
+    );
+}
+
+#[test]
+fn full_flow_player_join_event_before_ready_with_example_mod() {
+    let temp = TempDir::new("event");
+    let instance = temp.path().join("instance");
+    install_bridge_fixture(&instance);
+
+    let env = Env {
+        fabric_mods: None,
+        bridge_dir: None,
+        java: None,
+        java_home: std::env::var_os("JAVA_HOME"),
+        path: std::env::var_os("PATH"),
+    };
+    let config = env
+        .resolve(&instance)
+        .expect("resolve configuration and java");
+
+    let runtime = Arc::new(BridgeRuntime::new());
+    let handle = spawn_supervisor(config, runtime.clone(), DEFAULT_SHUTDOWN_TIMEOUT)
+        .expect("spawn supervisor");
+    runtime.begin_server_session();
+    assert_eq!(
+        runtime.state(),
+        BridgeState::Starting,
+        "bridge should not be ready immediately after spawn"
+    );
+    let uuid = 0x069a79f4_44e9_4726_a5be_fca90e38aaf5_u128;
+    runtime
+        .submit_player_event(PlayerEventKind::Join, uuid, "Ender")
+        .expect("queue player join before ready");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut delivery = None;
+    while Instant::now() < deadline {
+        let mut ready = runtime.drain_event_work(Instant::now(), 32);
+        if let Some(first) = ready.drain(..).next() {
+            delivery = Some(first);
+            break;
+        }
+        if matches!(runtime.state(), BridgeState::Failed | BridgeState::Stopped) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let delivery = match delivery {
+        Some(delivery) => delivery,
+        None => {
+            runtime.request_shutdown();
+            let _ = runtime.wait_for_finished(Duration::from_secs(7));
+            let logs = runtime.drain_logs();
+            let _ = handle.join();
+            panic!(
+                "no event delivery; state={:?}; logs={logs:#?}",
+                runtime.state()
+            );
+        }
+    };
+    assert_eq!(delivery.kind, PlayerEventKind::Join);
+    assert_eq!(delivery.player_uuid, uuid);
+    assert_eq!(delivery.text, "Welcome, Ender!");
+
+    runtime.request_shutdown();
+    assert!(runtime.wait_for_finished(Duration::from_secs(7)));
+    handle.join().expect("join supervisor");
+    assert_eq!(runtime.state(), BridgeState::Stopped);
+    let logs = runtime.drain_logs();
+    assert!(logs.iter().any(|entry| {
+        entry
+            .line
+            .contains("ferroloom-example: Player Ender joined (session 1)")
+    }));
     assert!(
         !logs.iter().any(|entry| entry.level == LogLevel::Error),
         "unexpected error logs: {logs:#?}"

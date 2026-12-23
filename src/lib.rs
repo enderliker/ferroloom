@@ -34,12 +34,16 @@ use std::time::{Duration, Instant};
 
 use mod_api::{
     self, Command, CommandArgumentValue, CommandSource, ConsoleLevel, Flow, Hooks,
-    RegisterCommandsEvent, RegistrationContext, RunModCommandEvent, ServerHost, ServerStartedEvent,
-    ServerStartingEvent, ServerStoppedEvent, ServerStoppingEvent, ServerTickEvent, Text,
+    PlayerLoggedInEvent, PlayerLoggedOutEvent, RegisterCommandsEvent, RegistrationContext,
+    RunModCommandEvent, ServerHost, ServerStartedEvent, ServerStartingEvent, ServerStoppedEvent,
+    ServerStoppingEvent, ServerTickEvent, Text,
 };
 
-use crate::bridge::{BridgeRuntime, DEFAULT_SHUTDOWN_TIMEOUT, MAX_COMMAND_DELIVERIES_PER_TICK};
-use crate::ipc::LogLevel;
+use crate::bridge::{
+    BridgeRuntime, DEFAULT_SHUTDOWN_TIMEOUT, EventSubmitError, MAX_COMMAND_DELIVERIES_PER_TICK,
+    MAX_EVENT_DELIVERIES_PER_TICK,
+};
+use crate::ipc::{LogLevel, PlayerEventKind};
 
 pub const MOD_ID: &str = "ferroloom";
 const SHUTDOWN_WAIT_GRACE: Duration = Duration::from_secs(1);
@@ -78,6 +82,67 @@ impl FerroLoom {
                     LogLevel::Warn,
                     format!("command reply not delivered: {refusal:?}"),
                 );
+            }
+        }
+    }
+
+    fn drain_event_deliveries(&self, host: &mut dyn ServerHost) {
+        let Some(runtime) = self.runtime.get() else {
+            return;
+        };
+        for delivery in runtime.drain_event_work(Instant::now(), MAX_EVENT_DELIVERIES_PER_TICK) {
+            match delivery.kind {
+                PlayerEventKind::Join => {
+                    let Some(player) = host.player(delivery.player_uuid) else {
+                        runtime.push_log(
+                            LogLevel::Info,
+                            format!(
+                                "player join message discarded: player {} is no longer online",
+                                delivery.player_uuid
+                            ),
+                        );
+                        continue;
+                    };
+                    match player.tell(host, Text::literal(delivery.text)) {
+                        Ok(true) => {}
+                        Ok(false) => runtime.push_log(
+                            LogLevel::Info,
+                            format!(
+                                "player join message not delivered: player {} is no longer online",
+                                delivery.player_uuid
+                            ),
+                        ),
+                        Err(refusal) => runtime.push_log(
+                            LogLevel::Warn,
+                            format!("player join message failed: {refusal:?}"),
+                        ),
+                    }
+                }
+                PlayerEventKind::Leave => {
+                    if let Err(refusal) = host.messages().broadcast(Text::literal(delivery.text)) {
+                        runtime.push_log(
+                            LogLevel::Warn,
+                            format!("player leave message failed: {refusal:?}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn submit_player_event(&self, kind: PlayerEventKind, uuid: u128, name: &str) {
+        let Some(runtime) = self.runtime.get() else {
+            return;
+        };
+        if let Err(error) = runtime.submit_player_event(kind, uuid, name) {
+            match error {
+                EventSubmitError::Busy => runtime.push_log(
+                    LogLevel::Warn,
+                    format!("player {} event for {name} dropped: busy", kind.label()),
+                ),
+                EventSubmitError::UnsupportedProtocol
+                | EventSubmitError::Unavailable
+                | EventSubmitError::NoSession => {}
             }
         }
     }
@@ -183,6 +248,14 @@ impl Hooks for FerroLoom {
         self.handle_command(host, event)
     }
 
+    fn player_logged_in(&self, _host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
+        self.submit_player_event(PlayerEventKind::Join, event.player, event.name);
+    }
+
+    fn player_logged_out(&self, _host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
+        self.submit_player_event(PlayerEventKind::Leave, event.player, event.name);
+    }
+
     fn server_starting(&self, host: &mut dyn ServerHost, _event: &mut ServerStartingEvent) {
         if let Some(runtime) = self.runtime.get() {
             runtime.begin_server_session();
@@ -197,6 +270,7 @@ impl Hooks for FerroLoom {
     fn server_tick(&self, host: &mut dyn ServerHost, _event: &mut ServerTickEvent<'_>) {
         self.flush_logs(host);
         self.drain_command_deliveries(host);
+        self.drain_event_deliveries(host);
         self.flush_logs(host);
     }
 

@@ -1,6 +1,6 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). No se ha implementado la carga de clases de Minecraft ni integrado Log Cleaner en el flujo normal de instalación; pendiente decidir el comportamiento de su configuración.
+> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). **Tarea 8 completada**: eventos de entrada/salida de jugadores con protocolo v3, `playerSession`, API Java de eventos, saludo de `ferroloom-example` y verificación en juego (sección 14). No se ha implementado la carga de clases de Minecraft ni integrado Log Cleaner en el flujo normal de instalación; pendiente decidir el comportamiento de su configuración.
 
 ## 1. Objetivo
 
@@ -455,6 +455,7 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 6. **Tarea 5 (completada)**: `docs: add README and close first milestone` — README desde cero, verificación en clon limpio, corrección del test `ETXTBSY` y limitaciones actualizadas.
 7. **Tarea 6 (completada)**: `fix: pin bridge JVM cwd and verify Log Cleaner in game` — `current_dir` al `instance_dir`, test Rust y verificación de Log Cleaner dentro del juego en instancia temporal.
 8. **Tarea 7 (completada)**: `feat: add Horizon command bridge and Java command API` — protocolo v2, API Java mínima, comando `/floom <nombre> [argumentos]`, pruebas y verificación de `/floom hello Ender` en instancia temporal (sección 13).
+9. **Tarea 8 (completada)**: `feat: add player join/leave events for Java mods` — protocolo v3, `playerSession`, API Java `FerroLoomEvents`, cola pre-ready con conteo de descartes, handler de eventos colgado aislado de comandos, saludo de `ferroloom-example`, pruebas y verificación en juego (sección 14).
 
 ## 8. Riesgos, decisiones y limitaciones actuales
 
@@ -1370,11 +1371,14 @@ esperando en `Selecting global world spawn...` más de dos minutos; se detuvo y 
 verificación válida se hizo sin `--test-terrain` con `--seed 1 --radius 2` (mundo nuevo
 `T7Command`). El cierre de esta ejecución fue limpio (exit 0).
 
-## 14. Propuesta: eventos de entrada/salida de jugadores hacia mods Java (sin implementar)
+## 14. Eventos de entrada/salida de jugadores hacia mods Java (Tarea 8, implementada)
 
-Fecha: 2026-12-23. **Solo propuesta, pendiente de aprobación.** No se ha tocado código,
-protocolo ni pin de Horizon. Verificado contra el SDK fijado en `.horizon/sdk/`
-(`c666da0`).
+Fecha: 2026-12-23. Sección 14 aprobada e implementada con tres ajustes obligatorios:
+(1) cada entrada de jugador tiene un `playerSession` y las respuestas de una sesión
+anterior se descartan aunque el UUID coincida; (2) si la cola previa a `ready` se llena
+se registra cuántos eventos se descartaron; (3) un handler de eventos colgado no afecta a
+los comandos ni bloquea el servidor. Sin cambios en el pin de Horizon (`c666da0`).
+Verificado contra el SDK fijado en `.horizon/sdk/`.
 
 ### 14.1 Hooks y APIs disponibles en el SDK fijado
 
@@ -1418,7 +1422,7 @@ protocolo ni pin de Horizon. Verificado contra el SDK fijado en `.horizon/sdk/`
   guardado final, y `player_leaving` va antes de `player_logged_out`. Durante el
   teardown no se puede depender de otro `server_tick` para entregar respuestas.
 
-### 14.2 Protocolo NDJSON v3 y API Java propuesta
+### 14.2 Protocolo NDJSON v3 y API Java (implementada)
 
 Se sube `hello.protocol` de `2` a `3`; los mensajes v2 (`command_request`/`command_response`)
 siguen igual. Rust solo envía eventos si el `hello` declara protocolo `>= 3`; con un
@@ -1429,15 +1433,17 @@ hasta `ready`, ver §14.4).
 Rust -> Java (stdin, una línea NDJSON):
 
 ```json
-{"type":"event_request","id":1001,"event":"player_join","player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender"}}
-{"type":"event_request","id":1002,"event":"player_leave","player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender"}}
+{"type":"event_request","id":1001,"event":"player_join","playerSession":7,"player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender"}}
+{"type":"event_request","id":1002,"event":"player_leave","playerSession":7,"player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender"}}
 ```
 
-- `event`: `"player_join"` o `"player_leave"`; `uuid` va como UUID canónico con guiones
-  (el SDK lo da como `u128`; serializarlo como número perdería precisión en clientes
-  JSON), `name` validado y acotado (p. ej. 64 bytes UTF-8). `id` es `u64 > 0`,
-  monotónico y nunca reutilizado entre mundos; puede compartir contador con los ids de
-  comando para no solapar mapas. Límite de línea: **16 KiB UTF-8**, igual que v2.
+- `event`: `"player_join"` o `"player_leave"`; `playerSession` es un `u64 > 0` asignado
+  por Rust en cada entrada y reutilizado en la salida correspondiente (nunca se reutiliza
+  entre entradas ni mundos); `uuid` va como UUID canónico con guiones (el SDK lo da como
+  `u128`; serializarlo como número perdería precisión en clientes JSON), `name` validado
+  y acotado (64 bytes UTF-8). `id` es `u64 > 0`, monotónico y nunca reutilizado entre
+  mundos (contador propio de eventos en esta implementación). Límite de línea:
+  **16 KiB UTF-8**, igual que v2.
 
 Java -> Rust (stdout):
 
@@ -1465,6 +1471,7 @@ public final class PlayerEvent {
     public enum Kind { JOIN, LEAVE }
     public long id();
     public Kind kind();
+    public long playerSessionId();
     public java.util.UUID playerUuid();
     public String playerName();
 }
@@ -1490,6 +1497,12 @@ public final class FerroLoomEvents {
   bloquear stdin ni los comandos. Un handler lento retrasa los eventos siguientes pero
   no la lectura de stdin ni el hilo del servidor de Horizon; al apagar no se espera a
   los handlers (`System.exit`).
+- Cada entrada (`player_logged_in`) recibe un `playerSessionId` nuevo; su salida
+  (`player_logged_out`) lleva el mismo id si el jugador seguía siendo el actual. Rust
+  guarda `UUID -> {playerSession, activa}` y al recibir `event_response` comprueba que el
+  `playerSession` del pendiente siga siendo el actual y que el estado coincida
+  (`join` requiere activa; `leave` requiere inactiva). Una respuesta de una sesión
+  anterior se descarta y se registra aunque el UUID haya vuelto a entrar.
 - Entrega de mensajes (semántica fija y sencilla para este corte):
   - `player_join`: cada mensaje se envía al **jugador que entró** con
     `PlayerRef::tell(Text::literal(...))`, resolviendo su `PlayerRef` por UUID en el
@@ -1503,16 +1516,17 @@ public final class FerroLoomEvents {
     se puede añadir un `PlayerEventReply` con audiencia; no se mete en esta primera
     propuesta.
 
-### 14.3 Flujo Rust propuesto (sin bloquear el hilo del servidor)
+### 14.3 Flujo Rust (implementado, sin bloquear el hilo del servidor)
 
 1. En `Hooks::register`, además de los hooks actuales, se implementan
    `player_logged_in` y `player_logged_out`. Cada hook solo construye el evento y lo
    encola en el supervisor; no hace E/S de pipes ni espera a Java.
 2. Estado nuevo `EventState` (análogo a `CommandState`): sesión del mundo, cola de
-   eventos pre-ready, pendientes por `id`, cola de entregas y contador de avisos. Los
-   pendientes guardan `{kind, uuid, name, deadline}`; los mensajes de entrega guardan
-   `{kind, uuid, text}`. Límites análogos: 32 eventos en vuelo, cola de entregas 64,
-   timeout 5 s, lote de 32 entregas por `server_tick`.
+   eventos pre-ready, pendientes por `id`, cola de entregas, mapa de sesiones de jugador
+   y contador de descartes. Los pendientes guardan `{kind, player_session, uuid, deadline,
+   world_session}`; los mensajes de entrega guardan `{kind, uuid, text}`. Límites: 32
+   eventos en vuelo, cola de entregas 64, cola pre-ready 64 eventos, timeout 5 s, lote de
+   32 entregas por `server_tick`.
 3. `submit_player_event` solo acepta la sesión abierta y encola la línea en la cola de
    salida acotada del writer si el bridge está `Ready` y el protocolo es `>= 3`. Si la
    cola está llena, se descarta el evento y se registra un aviso (no bloquea el tick).
@@ -1526,7 +1540,7 @@ public final class FerroLoomEvents {
    `player_logged_out` de la limpieza del servidor (no hay tick fiable para entregar
    sus respuestas); `server_stopped` termina la limpieza.
 
-### 14.4 Qué pasa con los eventos anteriores a que Java esté listo
+### 14.4 Eventos anteriores a que Java esté listo (implementado)
 
 El arranque del bridge es asíncrono: `Hooks::register` solo lanza el hilo supervisor y
 retorna, mientras que el mundo puede abrirse y el jugador local puede unirse antes de
@@ -1534,14 +1548,15 @@ que Java emita `hello`/`ready`. Además los handlers Java solo existen desde
 `onInitialize`, que termina justo antes de `ready`. Por tanto no se pueden enviar
 eventos en el momento en que ocurren si el bridge aún no está listo.
 
-Propuesta: **cola de espera pre-ready acotada con reproducción ordenada al recibir
+Implementación: **cola de espera pre-ready acotada con reproducción ordenada al recibir
 `ready`**:
 
 - Si `player_logged_in`/`player_logged_out` ocurre con el bridge `Starting` (o antes de
-  `hello`), se guarda en una cola FIFO de la sesión (p. ej. 64 eventos; al desbordar se
+  `hello`), se guarda en una cola FIFO de la sesión (64 eventos; al desbordar se
   descartan los más antiguos y se cuenta un aviso). El evento incluye su `kind`, UUID,
-  nombre e `id` asignado en orden; no se pierde la pareja entrada/salida si ambos
-  ocurren antes de `ready`.
+  nombre, `playerSession` e `id` asignado en orden; no se pierde la pareja
+  entrada/salida si ambos ocurren antes de `ready`. Cada descarte registra un warning
+  con el contador acumulado: `"player event queue before ready full: N event(s) dropped"`.
 - Al recibir `ready` con protocolo `>= 3`, Rust vuelca la cola en orden al writer; el
   hilo del servidor no espera. Si el bridge emite `error`/`Failed`/se cae o el protocolo
   es `< 3`, la cola se descarta y se registra un resumen (sin relanzar la JVM). Los
@@ -1556,11 +1571,71 @@ Propuesta: **cola de espera pre-ready acotada con reproducción ordenada al reci
 - Los eventos posteriores a `ready` siguen el camino directo (con la misma cola de
   salida acotada); `player_logged_in`/`out` nunca esperan al hilo de Java.
 
-Pruebas previstas para cuando se apruebe (no ejecutadas aún): Rust con JVM falsa que
-retrasa `ready` y comprueba que los eventos se retienen y se envían una sola vez en
-orden; timeout/respuesta tardía; caída del bridge con cola pendiente; cierre de mundo y
-descarte de respuestas de la sesión anterior; entrega `join` a jugador ausente sin
-fuga a otro; `test_bridge.py` con fixture Java que registra handlers, responde varios
-mensajes, lanza excepción y llena la cola (`BUSY`); y una verificación en juego temporal
-con `player_logged_in`/`out` (entrada del dueño en singleplayer y salida al cerrar
-mundo, sin tocar instancias reales).
+### 14.5 Ajustes aprobados e implementados
+
+1. **`playerSession` por entrada**: `EventState.player_sessions` asigna un id nuevo en
+   cada `join` y lo conserva para el `leave`; `event_request` lo incluye, `PlayerEvent`
+   expone `playerSessionId()`, y `handle_event_response` valida id y estado activo/
+   inactivo. Una respuesta de una sesión anterior se descarta aunque el UUID sea el
+   mismo. Los ids de entrada son monotónicos y no se reutilizan entre mundos.
+2. **Desbordamiento de la cola pre-ready**: al superar 64 eventos se descarta el más
+   antiguo y se registra un warning con el número acumulado de eventos descartados
+   (además de un resumen si el bridge falla o no soporta eventos). Probado en
+   `pre_ready_event_queue_overflow_logs_dropped_count`.
+3. **Handler colgado aislado**: Java usa un `ThreadPoolExecutor` de **1 hilo daemon y
+   cola de 32** exclusivo para eventos (`ferroloom-event`), separado del pool de 2 hilos
+   de comandos; si la cola de eventos se llena responde `BUSY` sin bloquear stdin ni los
+   comandos. En Rust los hooks `player_logged_in`/`player_logged_out` solo encolan; la
+   E/S ocurre en el hilo writer y las entregas salen de `server_tick` con el mismo
+   patrón no bloqueante de la Tarea 7. Un handler de eventos colgado ocupa solo el hilo
+   de eventos y el apagado no espera (`System.exit`/hilos daemon).
+
+### 14.6 Implementación, pruebas y verificación (Tarea 8)
+
+Implementado:
+
+- `src/ipc.rs`: `PROTOCOL_VERSION = 3`, `COMMAND_PROTOCOL_VERSION = 2`,
+  `EVENT_PROTOCOL_VERSION = 3`, `PlayerEventKind`, `EventResponse`, `format_uuid`,
+  `encode_event_request` y parseo de `event_response` (`ok` con `messages`/`error`).
+- `src/bridge.rs`: `EventState` con cola pre-ready de 64, `playerSession` por entrada,
+  descarte de respuestas de sesión anterior, timeout de 5 s, entrega en lotes de 32 y
+  limpieza al cerrar mundo/caer el bridge; protocolo v3 solo si el `hello` lo declara.
+- `src/lib.rs`: hooks `player_logged_in` y `player_logged_out`; entrega en `server_tick`
+  con `PlayerRef::tell` para `join` y `host.messages().broadcast` para `leave`; miembro
+  ausente se descarta sin fuga a otro jugador.
+- API Java `dev.ferroloom.api`: `FerroLoomEvents.onPlayerJoin`/`onPlayerLeave`,
+  `PlayerEventHandler`, `PlayerEvent` (`id`, `kind`, `playerSessionId`, `playerUuid`,
+  `playerName`); `Registry` congela el registro al emitir `ready` y rechaza handlers
+  duplicados; el bridge emite `event_response` con los mensajes normalizados (4096
+  bytes/mensaje, línea <= 16 KiB) y registra excepciones por handler sin impedir que
+  respondan los demás.
+- `examples/fabric-mod`: `ferroloom-example` registra un saludo `Welcome, <jugador>!`
+  en `onPlayerJoin` además de `/floom hello`.
+- Fixture nuevo `tests/fixtures/events` y dos pruebas Java en `tools/test_bridge.py`:
+  respuesta con varios handlers, excepción en un handler, `BAD_REQUEST`, y handler
+  colgado con `BUSY` mientras los comandos siguen respondiendo (`floom ping` → `pong`)
+  y el apagado termina con el handler aún dormido.
+
+Resultados ejecutados:
+
+- `python3 tools/test_bridge.py`: **8 tests pasan** (`All 8 bridge tests passed.`).
+- `cargo test --offline`: **36 tests pasan**; nuevos tests Rust cubren eventos antes de
+  `ready` (retenidos, volcados una sola vez y en orden), desbordamiento de la cola con
+  conteo de descartes, salida y reentrada rápida con el mismo UUID descartando respuestas
+  de la sesión anterior, cierre de mundo y descarte de respuestas de la sesión/world
+  anterior, timeout con respuesta tardía ignorada, y recorrido completo con el bridge y
+  `ferroloom-example` reales enviando un `join` antes de `ready` (`Welcome, Ender!`).
+- `cargo fmt -- --check` y `cargo clippy --offline --all-targets -- -D warnings`
+  limpios.
+- Verificación en juego temporal (`/tmp/ferroloom/ferroloom-t7/run2`, native
+  `native-c666da0-b651f9914cc0`, protocolo 3): mundo nuevo `T8JoinFinal`; en
+  `player/logs/latest.log` aparecen `bridge hello: protocol=3`,
+  `ferroloom-example: Player Player39429 joined (session 1)` y
+  `[CHAT] Welcome, Player39429!`. El cierre headless con `--timeout-seconds 25` termina
+  con el timeout conocido (exit 1 y crash report) y sin JVM del bridge viva para esa
+  ejecución; no se tocaron instancias reales ni mundos del usuario.
+- Instancia de prueba permanente `<instancia-de-prueba>` actualizada para
+  el próximo arranque: native `native-c666da0-b651f9914cc0` en su launcher home,
+  `instances.json`, `run-test.sh` y README apuntando a esa versión; bridge y
+  `ferroloom-example.jar` nuevos copiados a la instancia (sin Log Cleaner). El proceso
+  de juego que estaba abierto con la versión anterior no se mató ni se tocó su mundo.

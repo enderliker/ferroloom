@@ -192,7 +192,7 @@ def test_stdout_protocol_only(tmp: Path, fixture_jars: dict[str, Path]) -> None:
 
     events = process.events
     assert events[0]["type"] == "hello"
-    assert events[0]["protocol"] == 2
+    assert events[0]["protocol"] == 3
     assert events[0]["fabricLoader"] == "0.20.1"
 
     discovered = {event["id"]: event for event in events if event["type"] == "mod_discovered"}
@@ -270,6 +270,20 @@ def test_entrypoint_exception_reports_error_without_ok(tmp: Path, fixture_jars: 
 
 def send_command(process: BridgeProcess, request_id: int, command: str, args: list[str]) -> None:
     process.send(json.dumps({"type": "command_request", "id": request_id, "command": command, "args": args}) + "\n")
+
+
+PLAYER_UUID = "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+
+
+def send_event(process: BridgeProcess, request_id: int, event: str, session: int,
+               name: str, uuid: str = PLAYER_UUID) -> None:
+    process.send(json.dumps({
+        "type": "event_request",
+        "id": request_id,
+        "event": event,
+        "playerSession": session,
+        "player": {"uuid": uuid, "name": name},
+    }) + "\n")
 
 
 def test_command_responses_and_handler_exception(tmp: Path, fixture_jars: dict[str, Path]) -> None:
@@ -356,6 +370,91 @@ def test_command_limits_and_busy(tmp: Path, fixture_jars: dict[str, Path]) -> No
     assert code == 0, f"expected exit 0, got {code}; stderr:\n{stderr}"
 
 
+def test_player_events_and_handler_exception(tmp: Path, fixture_jars: dict[str, Path]) -> None:
+    mods_dir = prepare_mods(tmp, "events", fixture_jars, fixtures=("events",))
+    process = BridgeProcess(mods_dir, tmp / "game-events")
+    try:
+        process.wait_for(lambda event: event.get("type") == "ready")
+
+        send_event(process, 70, "player_join", 5, "Ender")
+        response = process.wait_for(lambda event: event.get("type") == "event_response" and event.get("id") == 70)
+        assert response["status"] == "ok", response
+        assert response["messages"] == ["Welcome, Ender!", "Second line for Ender"], response
+
+        send_event(process, 71, "player_leave", 5, "Ender")
+        response = process.wait_for(lambda event: event.get("type") == "event_response" and event.get("id") == 71)
+        assert response["status"] == "ok", response
+        assert response["messages"] == ["Bye, Ender!"], response
+
+        send_event(process, 72, "player_join", 6, "boom")
+        response = process.wait_for(lambda event: event.get("type") == "event_response" and event.get("id") == 72)
+        assert response["status"] == "ok", response
+        assert response["messages"] == ["Second line for boom"], response
+
+        send_event(process, 73, "player_join", 7, "Ender", uuid="not-a-uuid")
+        response = process.wait_for(lambda event: event.get("type") == "event_response" and event.get("id") == 73)
+        assert response["status"] == "error" and response["code"] == "BAD_REQUEST", response
+
+        send_event(process, 74, "player_leave", 5, "Ender")
+        response = process.wait_for(lambda event: event.get("type") == "event_response" and event.get("id") == 74)
+        assert response["status"] == "ok", response
+
+        # Commands still work after an event handler throws.
+        send_command(process, 75, "floom ping", [])
+        response = process.wait_for(lambda event: event.get("type") == "command_response" and event.get("id") == 75)
+        assert response["status"] == "ok" and response["text"] == "pong", response
+
+        process.send('{"type":"shutdown"}\n')
+        code, stderr = process.finish()
+    finally:
+        process.abort()
+
+    assert code == 0, f"expected exit 0, got {code}; stderr:\n{stderr}"
+    assert "boom from event handler" in stderr
+    assert "Handling player_join event 70 for Ender (session 5)" in stderr
+
+
+def test_hung_event_handler_does_not_block_commands(tmp: Path, fixture_jars: dict[str, Path]) -> None:
+    mods_dir = prepare_mods(tmp, "events-hung", fixture_jars, fixtures=("events",))
+    process = BridgeProcess(mods_dir, tmp / "game-events-hung")
+    try:
+        process.wait_for(lambda event: event.get("type") == "ready")
+
+        send_event(process, 80, "player_join", 8, "hang")
+        # Fill the single event worker and its bounded queue: only the hung handler runs,
+        # and requests beyond the queue capacity must be rejected with BUSY.
+        for request_id in range(81, 121):
+            send_event(process, request_id, "player_join", 100 + request_id, "Ada")
+
+        busy = process.wait_for(
+            lambda event: event.get("type") == "event_response"
+            and event.get("status") == "error"
+            and event.get("code") == "BUSY",
+            timeout=10.0,
+        )
+        assert busy["id"] in range(81, 121), busy
+        assert not any(
+            event.get("type") == "event_response" and event.get("id") == 80
+            for event in process.events
+        ), "hung event handler must not have completed"
+
+        started = time.monotonic()
+        send_command(process, 90, "floom ping", [])
+        response = process.wait_for(
+            lambda event: event.get("type") == "command_response" and event.get("id") == 90,
+            timeout=5.0,
+        )
+        assert response["status"] == "ok" and response["text"] == "pong", response
+        assert time.monotonic() - started < 3.0, "command was blocked by the hung event handler"
+
+        process.send('{"type":"shutdown"}\n')
+        code, stderr = process.finish(timeout=5.0)
+    finally:
+        process.abort()
+
+    assert code == 0, f"expected exit 0 after shutdown, got {code}; stderr:\n{stderr}"
+
+
 TEST_FUNCTIONS = [
     test_stdout_protocol_only,
     test_shutdown_exits_with_lingering_thread,
@@ -363,6 +462,8 @@ TEST_FUNCTIONS = [
     test_entrypoint_exception_reports_error_without_ok,
     test_command_responses_and_handler_exception,
     test_command_limits_and_busy,
+    test_player_events_and_handler_exception,
+    test_hung_event_handler_does_not_block_commands,
 ]
 
 
@@ -375,7 +476,7 @@ def main() -> None:
         jar_dir.mkdir()
         fixture_jars = {
             name: build_fixture(name, jar_dir, tmp)
-            for name in ("noisy", "lingering", "throwing", "commands")
+            for name in ("noisy", "lingering", "throwing", "commands", "events")
         }
         for test in TEST_FUNCTIONS:
             print(f"=== {test.__name__}")
