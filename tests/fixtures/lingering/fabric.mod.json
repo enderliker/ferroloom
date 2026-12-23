@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "ferroloom-lingering",
+  "version": "1.0.0",
+  "name": "FerroLoom Lingering Fixture",
+  "environment": "client",
+  "entrypoints": {
+    "main": ["dev.ferroloom.fixture.lingering.LingeringMod"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "*",
+    "java": ">=21"
+  }
+}

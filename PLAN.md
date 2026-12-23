@@ -1,7 +1,7 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Tareas 1 y 2 completadas; gate de Fabric Loader sin Knot superado. En espera de revisión antes de la Tarea 3 (bridge Java)**.
-> El bridge Java **no ha comenzado**; las tareas 3–5 esperan revisión.
+> Estado: **Tareas 1–3 completadas; bridge Java y mod de ejemplo implementados y probados. En espera de revisión antes de la Tarea 4 (supervisor Rust)**.
+> El supervisor Rust **no ha comenzado**; las tareas 4–5 esperan revisión.
 
 ## 1. Objetivo
 
@@ -154,16 +154,16 @@ ferroloom/                         # raíz del proyecto (nuevo repo git)
 │   ├── config.rs
 │   ├── ipc.rs
 │   └── bridge.rs
-├── bridge/                        # fuente Java del proceso bridge (aún no se empieza)
+├── bridge/                        # fuente Java del proceso bridge (Tarea 3)
 │   └── src/main/java/dev/ferroloom/bridge/...
 ├── examples/
 │   └── fabric-mod/                # mod Fabric propio de prueba
 │       ├── src/main/java/...
 │       └── src/main/resources/fabric.mod.json
-├── tools/                         # scripts de build, fetch, tests e instalación
+├── tools/                         # scripts de fetch, build y tests (Tarea 3)
 ├── runtime/                       # jars de terceros descargados (gitignored)
 ├── build/                         # artefactos del bridge y del mod de ejemplo (gitignored)
-└── tests/                         # pruebas de integración Rust/Java
+└── tests/                         # fixtures y pruebas de integración
 ```
 
 Referencias de solo lectura que ya están en el workspace y **no** forman parte del repo: `horizon/`, `horizon-mod-template/`, `fabric-loader/`, `fabric-api/`. Se ignorarán en git.
@@ -197,7 +197,7 @@ Referencias de solo lectura que ya están en el workspace y **no** forman parte 
 - [x] Verificar en `latest.log` cómo escribe el mod nativo (crate `log` o `Host::log`) con el SDK actual.
 - [x] Registrar comandos, resultados y limitaciones en `PLAN.md` y en `docs/task-1.md`.
 
-Detalle completo, comandos y extractos de logs en [`docs/task-1.md`](docs/task-1.md) (incluye el addendum de logging desde hooks de cliente). Resultado de la prueba aislada de Fabric Loader en [`docs/task-2.md`](docs/task-2.md).
+Detalle completo, comandos y extractos de logs en [`docs/task-1.md`](docs/task-1.md) (incluye el addendum de logging desde hooks de cliente). Resultado de la prueba aislada de Fabric Loader en [`docs/task-2.md`](docs/task-2.md); detalle del bridge en [`docs/task-3.md`](docs/task-3.md).
 
 ### Tarea 2 (completada, gate superado)
 
@@ -213,20 +213,36 @@ Hallazgos clave para el bridge:
 - Se puede usar un launcher propio (`extends FabricLauncherBase`) con un `GameProvider` mínimo y llamar a `FabricLoaderImpl.INSTANCE.load()`, `freeze()` e `invokeEntrypoints(...)` sin Knot ni Mixin. Solo requiere `fabric-loader-0.20.1.jar` + ASM 9.10.1 (el `sponge-mixin` del instalador no se usa).
 - Loader escanea `<gameDir>/mods` por defecto; `-Dfabric.modsFolder=<ruta>` permite apuntar a `<instancia>/fabric-mods` sin tocar el classpath de la JVM.
 - El classpath de mods se aísla con un `URLClassLoader` hijo que implementa `addToClassPath`/`loadIntoTarget` del launcher.
-- Los fallos de validación/resolución lanzan `FormattedException` y se detallan por el `LogHandler`; el bridge los mapeará a `error` con `code = "MOD_RESOLUTION"`.
+- Los fallos de validación/resolución lanzan `FormattedException` y se detallan por el `LogHandler`; el bridge los mapea a `error` con `code = "MOD_RESOLUTION"`.
 - Alcance de la prueba: sin clases de Minecraft, sin remapeo y sin Mixin; los mods que referencien clases de Minecraft quedan fuera de este hito.
 
-### Lo que falta (después de la Tarea 2)
+### Tarea 3 (completada)
 
-- [ ] Bridge Java: protocolo, EOF en stdin, redirección de stdout, logging, descarga fijada de librerías.
-- [ ] Mod Fabric de ejemplo y su build a jar.
+- [x] Bridge Java en `bridge/src/main/java/dev/ferroloom/bridge/` con launcher propio sin Knot/Mixin, `GameProvider` mínimo y classpath aislado de mods.
+- [x] Protocolo NDJSON v1 en stdout: `hello`, `mod_discovered`, `entrypoint_begin`, `entrypoint_ok`, `ready`, `error`; `System.out` se redirige a stderr **antes** de cargar ningún mod.
+- [x] Logging de Fabric Loader y de mods (SLF4J + Log4j2) a stderr con prefijo `@@FERROLOOM_LOG@@`; el mod de ejemplo emite `FerroLoom example mod initialized (onInitialize)`.
+- [x] Cierre de la JVM con `System.exit(0)` al recibir `{"type":"shutdown"}` o EOF en stdin, aunque queden hilos no daemon abiertos.
+- [x] Si `onInitialize` lanza una excepción se emite `error` con `code = "ENTRYPOINT_FAILED"`, sin `entrypoint_ok` para ese entrypoint ni `ready`; el error va también a stderr con stack trace.
+- [x] Mod Fabric de ejemplo en `examples/fabric-mod/` y build a `examples/fabric-mod/build/ferroloom-example.jar` (ignorado por git).
+- [x] Dependencias Java fijadas por versión y SHA-256 descargadas a `runtime/` por `tools/fetch_jvm_libs.py` (Fabric Loader 0.20.1, ASM 9.10.1, SLF4J 2.0.16, Log4j2 2.24.3; sin Mixin).
+- [x] Pruebas automáticas `tools/test_bridge.py` (4 pruebas): stdout solo protocolo, `shutdown` con hilo no daemon, EOF con hilo no daemon y excepción en `onInitialize`.
+- [x] Documentado en [`docs/task-3.md`](docs/task-3.md).
+
+Detalles de comportamiento fijados para la Tarea 4:
+
+- Si `onInitialize` falla, el bridge no emite `ready` y permanece vivo esperando `shutdown`/EOF; el supervisor Rust deberá registrar el `error` y cerrar el proceso.
+- Los fallos de Loader en `load()` se reportan como `error` con `code = "MOD_RESOLUTION"`; los fallos de arranque como `code = "BRIDGE_FAILURE"`.
+- Salida de ejemplo del bridge: `hello`, `mod_discovered` de `ferroloom-example`, `entrypoint_begin`, `entrypoint_ok` y `ready` con `mods: 1`; en stderr, `@@FERROLOOM_LOG@@ INFO  ferroloom-example - FerroLoom example mod initialized (onInitialize)`.
+
+### Lo que falta (después de la Tarea 3)
+
 - [ ] Supervisor Rust: config, lanzamiento asíncrono, hilos de lectura de stdout/stderr, parser, reenvío de logs, apagado limpio y manejo de errores.
-- [ ] Pruebas: unitarias Rust, bridge sin Horizon, integración del protocolo y verificación en el juego.
+- [ ] Pruebas: unitarias Rust, integración del protocolo Rust↔Java y verificación en el juego.
 - [ ] Documentar compilación, instalación en instancia aislada y verificación en `latest.log`.
 
 ## 6. Cómo compilar y probar
 
-> Los comandos de las tareas posteriores son el objetivo; los scripts aún no existen. Los comandos reales verificados de la Tarea 1 están en `docs/task-1.md`.
+> Los comandos de las tareas 1–3 están verificados; los de las tareas 4–5 son el objetivo. Detalle en `docs/task-1.md`, `docs/task-2.md` y `docs/task-3.md`.
 
 ### Tarea 1: template base en Horizon (verificada)
 
@@ -279,17 +295,26 @@ classpath y `-verbose:class` confirma 0 clases de `launch.knot` y 0 de
 `org.spongepowered`. Un `fabric.mod.json` sin `id` y un mod con dependencia ausente
 son rechazados con exit 1 y errores claros de Loader.
 
-### Fases posteriores (previsto)
+### Tarea 3: bridge Java y mod de ejemplo (verificada)
 
 ```sh
-# 1. Dependencias Java fijadas (Fabric Loader, ASM, SLF4J/Log4j2, etc.)
 python3 tools/fetch_jvm_libs.py
-
-# 2. Bridge Java y mod Fabric de ejemplo
 python3 tools/build_bridge.py
 python3 tools/build_example_mod.py
+python3 tools/test_bridge.py
+```
 
-# 3. Mod nativo Horizon
+Resultado: `All 4 bridge tests passed.` (detalle en [`docs/task-3.md`](docs/task-3.md)).
+Ejecución manual con el mod de ejemplo: stdout solo contiene eventos NDJSON
+(`hello`, `mod_discovered`, `entrypoint_begin`, `entrypoint_ok`, `ready`) y stderr
+contiene los logs de Loader, la línea
+`@@FERROLOOM_LOG@@ INFO  ferroloom-example - FerroLoom example mod initialized (onInitialize)`
+y el diagnóstico de apagado.
+
+### Tareas posteriores (previsto)
+
+```sh
+# 1. Mod nativo Horizon
 cargo horizon-mod check
 cargo fmt -- --check
 cargo clippy --all-targets -- -D warnings
@@ -311,7 +336,7 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 1. `docs: approve architecture and scope task 1` — esta actualización del plan.
 2. **Tarea 1 (completada)**: `chore: verify horizon-mod-template builds and loads in Horizon` — resolver tooling, compilar template sin cambios, cargar en juego, documentar logging nativo. Sin código del bridge.
 3. **Tarea 2 (completada, gate superado)**: `spike: standalone Fabric Loader without Knot` — prueba aislada; las APIs internas permiten Loader sin Knot ni Mixin, sin necesidad de alternativas.
-4. **Tarea 3**: `feat(bridge): add JVM bridge and example Fabric mod` — tras superar el gate.
+4. **Tarea 3 (completada)**: `feat(bridge): add JVM bridge and example Fabric mod` — bridge Java, mod de ejemplo y pruebas automáticas; sin supervisor Rust.
 5. **Tarea 4**: `feat: supervise JVM bridge asynchronously from native mod` — hilos de lectura, EOF, logs, apagado; tests.
 6. **Tarea 5**: `docs: record in-game verification and remaining work`.
 
@@ -320,10 +345,12 @@ Cada tarea termina actualizando este `PLAN.md` y con un commit propio:
 - **Toolchain de Horizon (resuelto en Tarea 1)**: `cargo-horizon-mod` se reconstruyó desde `horizon/crates/cargo-horizon-mod`; el template fija `c666da0` (Minecraft 26.3) y ya verifica/compila sin cambios.
 - **Recursos de juego (resuelto en Tarea 1)**: se prepararon recursos reales de 26.3 con `horizon-prepare` en `/tmp/ferroloom/ferroloom-t1/resources`; no se tocó `~/.local/share/horizon`.
 - **Logging nativo (verificado en Tarea 1 y addendum)**: `log::*` en un mod nativo no escribe en `latest.log` y stderr/stdout no se vuelcan a `latest.log`. Ningún hook de cliente tiene vía de logging en el SDK; la única vía verificada es `ServerHost::messages().console_log(...)` desde hooks de servidor. `side = "both"` aprobado; los logs del bridge se guardan en un buffer acotado hasta vaciarse desde hooks de servidor, y los errores se envían también a stderr de inmediato por si nunca se abre un mundo.
-- **Fabric Loader sin Knot (resuelto en Tarea 2)**: viable con `FabricLauncherBase` propio + `GameProvider` mínimo + `FabricLoaderImpl.load()/freeze()/invokeEntrypoints`, usando solo Loader 0.20.1 y ASM 9.10.1; sin Knot ni Mixin. Limitación: la prueba no carga clases de Minecraft ni remapea mods; los mods que las referencien quedan fuera del primer hito.
+- **Fabric Loader sin Knot (resuelto en Tarea 2, usado en Tarea 3)**: viable con `FabricLauncherBase` propio + `GameProvider` mínimo + `FabricLoaderImpl.load()/freeze()/invokeEntrypoints`, usando solo Loader 0.20.1 y ASM 9.10.1; sin Knot ni Mixin. Limitación: no carga clases de Minecraft ni remapea mods; los mods que las referencien quedan fuera del primer hito.
+- **Dependencias Java (Tarea 3)**: `tools/fetch_jvm_libs.py` fija versión y SHA-256 de Fabric Loader 0.20.1, ASM 9.10.1, SLF4J 2.0.16 y Log4j2 2.24.3; se descargan a `runtime/` (gitignored). No se usa `sponge-mixin`.
+- **Protocolo y apagado (Tarea 3)**: stdout es solo NDJSON; `System.out` se redirige a stderr antes de cargar mods. `shutdown` o EOF en stdin ejecuta `System.exit(0)` aunque queden hilos no daemon. Una excepción en `onInitialize` emite `error` (`ENTRYPOINT_FAILED`) sin `entrypoint_ok` ni `ready`, deja el bridge vivo esperando cierre y se registra en stderr. Verificado con `tools/test_bridge.py` (4 pruebas).
 - **Jars de terceros**: no se versionan; se descargan con versiones y SHA-256 fijados. Los mods Fabric y el bridge no viajan dentro del `.hmod`.
 - **Limitación de pruebas headless**: las ejecuciones headless no cerraron limpiamente (el timeout genera crash report; la generación de spawn de un mundo nuevo tarda). La evidencia de carga y de `console_log` es válida, pero la salida limpia del cliente se verificará en tareas posteriores.
 
 ## 9. Aprobación
 
-Arquitectura aprobada con los cambios de la sección 1. Tareas 1 y 2 completadas (incluido el addendum de logging de cliente); `side = "both"` aprobado y gate de Fabric Loader sin Knot superado. Las tareas 3–5 esperan revisión.
+Arquitectura aprobada con los cambios de la sección 1. Tareas 1–3 completadas (incluido el addendum de logging de cliente); `side = "both"` aprobado, gate de Fabric Loader sin Knot superado y bridge Java con mod de ejemplo probado. Las tareas 4–5 esperan revisión.

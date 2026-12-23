@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "ferroloom-throwing",
+  "version": "1.0.0",
+  "name": "FerroLoom Throwing Fixture",
+  "environment": "client",
+  "entrypoints": {
+    "main": ["dev.ferroloom.fixture.throwing.ThrowingMod"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "*",
+    "java": ">=21"
+  }
+}

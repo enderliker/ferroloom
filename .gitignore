@@ -8,3 +8,8 @@
 /target/
 /build/
 /runtime/
+/examples/fabric-mod/build/
+
+# Caché de Python
+__pycache__/
+*.pyc

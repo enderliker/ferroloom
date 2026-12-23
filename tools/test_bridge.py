@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Automatic integration tests for the FerroLoom JVM bridge (Task 3)."""
+
+from __future__ import annotations
+
+import json
+import queue
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+from build_bridge import build_bridge
+from build_example_mod import build_example_mod
+from common import BRIDGE_JAR, EXAMPLE_JAR, ROOT, classpath, run, tool
+
+FIXTURES = ROOT / "tests" / "fixtures"
+
+
+class BridgeProcess:
+    def __init__(self, mods_dir: Path, game_dir: Path):
+        cmd = [
+            tool("java"),
+            "-cp",
+            classpath(BRIDGE_JAR),
+            "dev.ferroloom.bridge.Main",
+            "--mods",
+            str(mods_dir),
+            "--game-dir",
+            str(game_dir),
+            "--side",
+            "client",
+        ]
+        self.stderr_file = tempfile.TemporaryFile(mode="w+b")
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self.stderr_file,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+        )
+        self.lines: list[str] = []
+        self.events: list[dict] = []
+        self.queue: queue.Queue[dict | None] = queue.Queue()
+        self.eof = False
+        self.reader = threading.Thread(target=self._read_stdout, daemon=True)
+        self.reader.start()
+
+    def _read_stdout(self) -> None:
+        try:
+            assert self.proc.stdout is not None
+            for line in self.proc.stdout:
+                raw = line.rstrip("\n")
+                self.lines.append(raw)
+                try:
+                    event = json.loads(raw)
+                    if not isinstance(event, dict):
+                        event = {"__invalid__": True, "raw": raw}
+                except json.JSONDecodeError:
+                    event = {"__invalid__": True, "raw": raw}
+                self.queue.put(event)
+        finally:
+            self.queue.put(None)
+
+    def send(self, text: str) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(text)
+        self.proc.stdin.flush()
+
+    def close_stdin(self) -> None:
+        if self.proc.stdin is not None and not self.proc.stdin.closed:
+            self.proc.stdin.close()
+
+    def wait_for(self, predicate: Callable[[dict], bool], timeout: float = 20.0) -> dict:
+        deadline = time.monotonic() + timeout
+        while True:
+            if self.eof:
+                raise AssertionError(
+                    f"stdout closed before expected event; events={self.events!r}\n"
+                    f"stderr:\n{self.stderr_text()}"
+                )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(
+                    f"timed out waiting for event; events={self.events!r}\n"
+                    f"stderr:\n{self.stderr_text()}"
+                )
+            try:
+                item = self.queue.get(timeout=remaining)
+            except queue.Empty:
+                continue
+            if item is None:
+                self.eof = True
+                continue
+            if "__invalid__" in item:
+                raise AssertionError(f"non-JSON line written to stdout: {item['raw']!r}")
+            self.events.append(item)
+            if predicate(item):
+                return item
+
+    def drain(self) -> None:
+        while True:
+            try:
+                item = self.queue.get_nowait()
+            except queue.Empty:
+                return
+            if item is None:
+                self.eof = True
+                continue
+            if "__invalid__" in item:
+                raise AssertionError(f"non-JSON line written to stdout: {item['raw']!r}")
+            self.events.append(item)
+
+    def finish(self, timeout: float = 10.0) -> tuple[int, str]:
+        try:
+            code = self.proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise AssertionError(
+                f"bridge did not exit within {timeout}s; stderr:\n{self.stderr_text()}"
+            ) from exc
+        self.reader.join(timeout=3.0)
+        if self.reader.is_alive():
+            raise AssertionError("bridge stdout reader thread did not finish")
+        self.drain()
+        return code, self.stderr_text()
+
+    def stderr_text(self) -> str:
+        self.stderr_file.flush()
+        self.stderr_file.seek(0)
+        return self.stderr_file.read().decode("utf-8", errors="replace")
+
+    def abort(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(timeout=5.0)
+        self.close_stdin()
+        self.stderr_file.close()
+
+
+def build_fixture(name: str, jar_dir: Path, work_dir: Path) -> Path:
+    fixture_dir = FIXTURES / name
+    classes = work_dir / f"classes-{name}"
+    shutil.rmtree(classes, ignore_errors=True)
+    classes.mkdir(parents=True)
+    sources = sorted(str(path) for path in (fixture_dir / "src").rglob("*.java"))
+    if not sources:
+        raise SystemExit(f"no fixture sources under {fixture_dir}")
+    run([tool("javac"), "-cp", classpath(), "-d", str(classes), *sources])
+    shutil.copy2(fixture_dir / "fabric.mod.json", classes / "fabric.mod.json")
+    jar_path = jar_dir / f"{name}.jar"
+    run([tool("jar"), "--create", "--file", str(jar_path), "-C", str(classes), "."])
+    return jar_path
+
+
+def prepare_mods(tmp: Path, name: str, fixture_jars: dict[str, Path], *, example: bool = False,
+                 fixtures: tuple[str, ...] = ()) -> Path:
+    mods_dir = tmp / f"mods-{name}"
+    mods_dir.mkdir(parents=True)
+    if example:
+        shutil.copy2(EXAMPLE_JAR, mods_dir / EXAMPLE_JAR.name)
+    for fixture in fixtures:
+        shutil.copy2(fixture_jars[fixture], mods_dir / f"{fixture}.jar")
+    return mods_dir
+
+
+def test_stdout_protocol_only(tmp: Path, fixture_jars: dict[str, Path]) -> None:
+    mods_dir = prepare_mods(tmp, "stdout", fixture_jars, example=True, fixtures=("noisy",))
+    process = BridgeProcess(mods_dir, tmp / "game-stdout")
+    try:
+        process.wait_for(lambda event: event.get("type") == "ready")
+        process.send('{"type":"shutdown"}\n')
+        code, stderr = process.finish()
+    finally:
+        process.abort()
+
+    assert code == 0, f"expected exit 0, got {code}; stderr:\n{stderr}"
+    assert process.lines, "no protocol lines received on stdout"
+    for raw in process.lines:
+        parsed = json.loads(raw)
+        assert isinstance(parsed, dict), f"stdout line is not a JSON object: {raw!r}"
+        assert isinstance(parsed.get("type"), str), f"stdout line has no type: {raw!r}"
+
+    stdout_text = "\n".join(process.lines)
+    assert "NOISY_STDOUT" not in stdout_text, "mod System.out leaked into the protocol stream"
+    assert "NOISY_STDOUT_FROM_STATIC_INIT" in stderr
+    assert "NOISY_STDOUT_FROM_ON_INITIALIZE" in stderr
+
+    events = process.events
+    assert events[0]["type"] == "hello"
+    assert events[0]["protocol"] == 1
+    assert events[0]["fabricLoader"] == "0.20.1"
+
+    discovered = {event["id"]: event for event in events if event["type"] == "mod_discovered"}
+    assert {"ferroloom-example", "ferroloom-noisy"} <= set(discovered)
+    assert discovered["ferroloom-example"]["entrypoints"] == {
+        "main": ["dev.ferroloom.example.FerroLoomExample"]
+    }
+
+    begins = {event["mod"] for event in events if event["type"] == "entrypoint_begin"}
+    oks = {event["mod"] for event in events if event["type"] == "entrypoint_ok"}
+    assert begins == {"ferroloom-example", "ferroloom-noisy"}
+    assert oks == {"ferroloom-example", "ferroloom-noisy"}
+
+    ready = next(event for event in events if event["type"] == "ready")
+    assert ready["mods"] == 2
+
+    expected_log = (
+        "@@FERROLOOM_LOG@@ INFO  ferroloom-example - "
+        "FerroLoom example mod initialized (onInitialize)"
+    )
+    assert expected_log in stderr, f"missing {expected_log!r} in stderr:\n{stderr}"
+
+
+def test_shutdown_exits_with_lingering_thread(tmp: Path, fixture_jars: dict[str, Path]) -> None:
+    mods_dir = prepare_mods(tmp, "shutdown", fixture_jars, fixtures=("lingering",))
+    process = BridgeProcess(mods_dir, tmp / "game-shutdown")
+    try:
+        process.wait_for(lambda event: event.get("type") == "ready")
+        process.send('{"type":"shutdown"}\n')
+        code, stderr = process.finish(timeout=5.0)
+    finally:
+        process.abort()
+
+    assert code == 0, f"expected exit 0 after shutdown, got {code}; stderr:\n{stderr}"
+    assert any(event["type"] == "ready" for event in process.events)
+
+
+def test_stdin_eof_exits_with_lingering_thread(tmp: Path, fixture_jars: dict[str, Path]) -> None:
+    mods_dir = prepare_mods(tmp, "eof", fixture_jars, fixtures=("lingering",))
+    process = BridgeProcess(mods_dir, tmp / "game-eof")
+    try:
+        process.wait_for(lambda event: event.get("type") == "ready")
+        process.close_stdin()
+        code, stderr = process.finish(timeout=5.0)
+    finally:
+        process.abort()
+
+    assert code == 0, f"expected exit 0 after stdin EOF, got {code}; stderr:\n{stderr}"
+    assert any(event["type"] == "ready" for event in process.events)
+
+
+def test_entrypoint_exception_reports_error_without_ok(tmp: Path, fixture_jars: dict[str, Path]) -> None:
+    mods_dir = prepare_mods(tmp, "throwing", fixture_jars, fixtures=("throwing",))
+    process = BridgeProcess(mods_dir, tmp / "game-throwing")
+    try:
+        error = process.wait_for(lambda event: event.get("type") == "error")
+        assert error["code"] == "ENTRYPOINT_FAILED"
+        assert error["mod"] == "ferroloom-throwing"
+        assert error["stage"] == "main"
+        assert "ThrowingMod" in error["class"]
+        assert "boom from throwing mod" in error["message"]
+
+        process.send('{"type":"shutdown"}\n')
+        code, stderr = process.finish()
+    finally:
+        process.abort()
+
+    assert code == 0, f"expected exit 0 after shutdown, got {code}; stderr:\n{stderr}"
+    assert not any(event["type"] == "ready" for event in process.events)
+    assert not any(event["type"] == "entrypoint_ok" for event in process.events)
+    begins = [event for event in process.events if event["type"] == "entrypoint_begin"]
+    assert len(begins) == 1 and begins[0]["mod"] == "ferroloom-throwing"
+    assert "boom from throwing mod" in stderr
+
+
+TEST_FUNCTIONS = [
+    test_stdout_protocol_only,
+    test_shutdown_exits_with_lingering_thread,
+    test_stdin_eof_exits_with_lingering_thread,
+    test_entrypoint_exception_reports_error_without_ok,
+]
+
+
+def main() -> None:
+    build_bridge()
+    build_example_mod()
+    with tempfile.TemporaryDirectory(prefix="ferroloom-t3-") as tmp_name:
+        tmp = Path(tmp_name)
+        jar_dir = tmp / "fixture-jars"
+        jar_dir.mkdir()
+        fixture_jars = {
+            name: build_fixture(name, jar_dir, tmp)
+            for name in ("noisy", "lingering", "throwing")
+        }
+        for test in TEST_FUNCTIONS:
+            print(f"=== {test.__name__}")
+            test(tmp, fixture_jars)
+            print(f"PASS {test.__name__}")
+    print(f"All {len(TEST_FUNCTIONS)} bridge tests passed.")
+
+
+if __name__ == "__main__":
+    main()

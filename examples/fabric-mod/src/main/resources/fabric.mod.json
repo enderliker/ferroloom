@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "ferroloom-example",
+  "version": "1.0.0",
+  "name": "FerroLoom Example",
+  "environment": "client",
+  "entrypoints": {
+    "main": ["dev.ferroloom.example.FerroLoomExample"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "*",
+    "java": ">=21"
+  }
+}

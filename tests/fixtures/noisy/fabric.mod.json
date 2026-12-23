@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "ferroloom-noisy",
+  "version": "1.0.0",
+  "name": "FerroLoom Noisy Fixture",
+  "environment": "client",
+  "entrypoints": {
+    "main": ["dev.ferroloom.fixture.noisy.NoisyMod"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "*",
+    "java": ">=21"
+  }
+}
