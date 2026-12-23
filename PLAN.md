@@ -1369,3 +1369,198 @@ Nota de la prueba: el primer intento con `--test-terrain` y el command harness q
 esperando en `Selecting global world spawn...` más de dos minutos; se detuvo y la
 verificación válida se hizo sin `--test-terrain` con `--seed 1 --radius 2` (mundo nuevo
 `T7Command`). El cierre de esta ejecución fue limpio (exit 0).
+
+## 14. Propuesta: eventos de entrada/salida de jugadores hacia mods Java (sin implementar)
+
+Fecha: 2026-12-23. **Solo propuesta, pendiente de aprobación.** No se ha tocado código,
+protocolo ni pin de Horizon. Verificado contra el SDK fijado en `.horizon/sdk/`
+(`c666da0`).
+
+### 14.1 Hooks y APIs disponibles en el SDK fijado
+
+- **`player_logged_in`** (`Hooks`, lado servidor, contrato `listen`):
+  `fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>)`,
+  con `event.player: u128` (UUID) y `event.name: &str`. Se dispara una vez cuando el
+  jugador ya entró al juego: está colocado en el mundo y listado en
+  `host.players().server_players()`. En singleplayer el dueño del mundo también entra
+  a su servidor integrado como un jugador más, así que el hook cubre el primer hito sin
+  servidor dedicado. No hay estado de jugador intercambiado durante el hook.
+- **`player_logged_out`** (`Hooks`, lado servidor, contrato `listen`, versión 2):
+  `PlayerLoggedOutEvent { player: u128, name: &str }`. Se dispara por cualquier salida:
+  desconexión, kick, parada o fallo del servidor. El SDK documenta que forma pareja con
+  `player_logged_in` para jugadores de red; un `fake` expulsado puede tener logout sin
+  login y `remove_fake` silencioso no dispara ninguno. El jugador ya salió de
+  `server_players()` salvo al parar el servidor, donde todavía está listado y puede
+  recibir un último mensaje.
+- **`player_leaving`** (`Hooks`, lado servidor, contrato `listen`): se dispara justo
+  antes de quitar al jugador, con `player`, `name` y `reason` (texto plano: razón de
+  kick, `Disconnected`, `Timed out` o `Server closed`); el jugador sigue en
+  `server_players()` y en su nivel, con su estado e inventario accesibles. No se dispara
+  para fakes ni jugadores en transferencia. Es la opción si más adelante se quiere razón
+  de salida o leer estado/inventario; para esta propuesta basta el par
+  `player_logged_in`/`player_logged_out`.
+- **`player_login`** (contrato `cancel`): ocurre antes de cargar el estado y de colocar
+  al jugador en un nivel; el cliente aún no tiene mundo y el SDK indica que
+  `PlayerRef::tell` no llega a nadie. No sirve para saludar; se deja fuera (podría ser
+  una futura extensión de cancelación de entrada).
+- **Envío de mensajes**:
+  - `host.messages().broadcast(Text) -> Result<(), TextFormError>`: línea de sistema en
+    el chat de todos los jugadores y en el log del servidor.
+  - `host.players().player(uuid) -> Option<PlayerRef>` (resuelve un jugador real online
+    por UUID, nunca un fake) y `PlayerRef::tell(host, Text) -> Result<bool, TextFormError>`
+    (mensaje de sistema en el chat de ese jugador; `false` si ya no está). También existe
+    `host.players().player_by_name(name)` y `server_players()`.
+  - Ninguno de estos envíos es bloqueante; las respuestas que llegan de Java de forma
+    asíncrona se entregarán desde `server_tick` en el hilo del servidor, igual que
+    `reply_later` en la Tarea 7. No se guardan `PlayerRef` entre ticks: Rust guarda el
+    UUID y vuelve a resolverlo al entregar.
+- Orden documentado: `server_stopping` corre antes de la limpieza de jugadores y del
+  guardado final, y `player_leaving` va antes de `player_logged_out`. Durante el
+  teardown no se puede depender de otro `server_tick` para entregar respuestas.
+
+### 14.2 Protocolo NDJSON v3 y API Java propuesta
+
+Se sube `hello.protocol` de `2` a `3`; los mensajes v2 (`command_request`/`command_response`)
+siguen igual. Rust solo envía eventos si el `hello` declara protocolo `>= 3`; con un
+bridge v2 los comandos siguen funcionando y los eventos se descartan con un aviso en el
+log. Java rechaza eventos antes de `ready` con `NOT_READY` (aunque Rust ya los retiene
+hasta `ready`, ver §14.4).
+
+Rust -> Java (stdin, una línea NDJSON):
+
+```json
+{"type":"event_request","id":1001,"event":"player_join","player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender"}}
+{"type":"event_request","id":1002,"event":"player_leave","player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender"}}
+```
+
+- `event`: `"player_join"` o `"player_leave"`; `uuid` va como UUID canónico con guiones
+  (el SDK lo da como `u128`; serializarlo como número perdería precisión en clientes
+  JSON), `name` validado y acotado (p. ej. 64 bytes UTF-8). `id` es `u64 > 0`,
+  monotónico y nunca reutilizado entre mundos; puede compartir contador con los ids de
+  comando para no solapar mapas. Límite de línea: **16 KiB UTF-8**, igual que v2.
+
+Java -> Rust (stdout):
+
+```json
+{"type":"event_response","id":1001,"status":"ok","messages":["Bienvenido, Ender!"]}
+{"type":"event_response","id":1001,"status":"error","code":"BUSY","message":"..."}
+```
+
+- `status:"ok"` lleva `messages` (array de strings, en orden de registro de handlers;
+  puede estar vacío si ningún mod respondió). Cada mensaje se normaliza a una línea y
+  se recorta a **4096 bytes UTF-8** (misma regla que `command_response`); el total de la
+  respuesta respeta los 16 KiB de la línea. `status:"error"` usa códigos cortos:
+  `BAD_REQUEST`, `NOT_READY`, `BUSY`; un handler que lanza `Throwable` se registra en
+  stderr/latest.log y se omite, sin impedir que respondan los demás handlers ni tumbar
+  el bridge (un evento de jugador no es un comando del jugador: no hace falta convertir
+  el fallo de un mod en error de chat).
+- Si llega una respuesta con `id` desconocido, vencido o de una sesión cerrada, se
+  ignora y se registra; nunca se entrega a otro jugador.
+
+API Java propuesta en `dev.ferroloom.api` (misma línea que `FerroLoomCommands`, sin
+Minecraft/Fabric API/Mixin):
+
+```java
+public final class PlayerEvent {
+    public enum Kind { JOIN, LEAVE }
+    public long id();
+    public Kind kind();
+    public java.util.UUID playerUuid();
+    public String playerName();
+}
+
+@FunctionalInterface
+public interface PlayerEventHandler {
+    /** Devuelve texto de una línea; null o vacío = sin mensaje. Puede lanzar. */
+    String handle(PlayerEvent event) throws Exception;
+}
+
+public final class FerroLoomEvents {
+    /** Se llaman desde ModInitializer.onInitialize(), antes de ready. */
+    public static void onPlayerJoin(PlayerEventHandler handler);
+    public static void onPlayerLeave(PlayerEventHandler handler);
+}
+```
+
+- Se permiten varios handlers por tipo de evento; el registro se congela al emitir
+  `ready` (igual que los comandos) y se rechazan llamadas posteriores o duplicados
+  idénticos. Los eventos se ejecutan en **un único hilo daemon dedicado y en orden**
+  (no en el pool de 2 hilos de comandos, que podría ejecutar una salida antes que una
+  entrada) con cola acotada (p. ej. 32); si se llena, el bridge responde `BUSY` sin
+  bloquear stdin ni los comandos. Un handler lento retrasa los eventos siguientes pero
+  no la lectura de stdin ni el hilo del servidor de Horizon; al apagar no se espera a
+  los handlers (`System.exit`).
+- Entrega de mensajes (semántica fija y sencilla para este corte):
+  - `player_join`: cada mensaje se envía al **jugador que entró** con
+    `PlayerRef::tell(Text::literal(...))`, resolviendo su `PlayerRef` por UUID en el
+    `server_tick` de entrega. Si ya salió, se descarta y se registra; nunca se pinta a
+    otro.
+  - `player_leave`: el jugador ya no está tras `player_logged_out`, así que cada
+    mensaje se envía a **todos los jugadores restantes** con
+    `host.messages().broadcast(Text::literal(...))` (también queda en el log del
+    servidor). Si el servidor está cerrándose, no se entrega.
+  - Si más adelante hace falta elegir destinatario (solo al jugador, broadcast, etc.),
+    se puede añadir un `PlayerEventReply` con audiencia; no se mete en esta primera
+    propuesta.
+
+### 14.3 Flujo Rust propuesto (sin bloquear el hilo del servidor)
+
+1. En `Hooks::register`, además de los hooks actuales, se implementan
+   `player_logged_in` y `player_logged_out`. Cada hook solo construye el evento y lo
+   encola en el supervisor; no hace E/S de pipes ni espera a Java.
+2. Estado nuevo `EventState` (análogo a `CommandState`): sesión del mundo, cola de
+   eventos pre-ready, pendientes por `id`, cola de entregas y contador de avisos. Los
+   pendientes guardan `{kind, uuid, name, deadline}`; los mensajes de entrega guardan
+   `{kind, uuid, text}`. Límites análogos: 32 eventos en vuelo, cola de entregas 64,
+   timeout 5 s, lote de 32 entregas por `server_tick`.
+3. `submit_player_event` solo acepta la sesión abierta y encola la línea en la cola de
+   salida acotada del writer si el bridge está `Ready` y el protocolo es `>= 3`. Si la
+   cola está llena, se descarta el evento y se registra un aviso (no bloquea el tick).
+4. `handle_event_response` normaliza los mensajes igual que las respuestas de comando
+   y los pasa a la cola de entregas; `drain_event_work` en `server_tick` vence timeouts
+   y entrega con `tell`/`broadcast`. El timeout de un evento no muestra error de chat
+   (solo log); el jugador no pidió nada.
+5. `begin_server_session`/`end_server_session` limpian también el estado de eventos;
+   los `id` siguen siendo monotónicos y no se reutilizan entre mundos. En
+   `server_stopping` se cierra la sesión de eventos y no se reenvían los
+   `player_logged_out` de la limpieza del servidor (no hay tick fiable para entregar
+   sus respuestas); `server_stopped` termina la limpieza.
+
+### 14.4 Qué pasa con los eventos anteriores a que Java esté listo
+
+El arranque del bridge es asíncrono: `Hooks::register` solo lanza el hilo supervisor y
+retorna, mientras que el mundo puede abrirse y el jugador local puede unirse antes de
+que Java emita `hello`/`ready`. Además los handlers Java solo existen desde
+`onInitialize`, que termina justo antes de `ready`. Por tanto no se pueden enviar
+eventos en el momento en que ocurren si el bridge aún no está listo.
+
+Propuesta: **cola de espera pre-ready acotada con reproducción ordenada al recibir
+`ready`**:
+
+- Si `player_logged_in`/`player_logged_out` ocurre con el bridge `Starting` (o antes de
+  `hello`), se guarda en una cola FIFO de la sesión (p. ej. 64 eventos; al desbordar se
+  descartan los más antiguos y se cuenta un aviso). El evento incluye su `kind`, UUID,
+  nombre e `id` asignado en orden; no se pierde la pareja entrada/salida si ambos
+  ocurren antes de `ready`.
+- Al recibir `ready` con protocolo `>= 3`, Rust vuelca la cola en orden al writer; el
+  hilo del servidor no espera. Si el bridge emite `error`/`Failed`/se cae o el protocolo
+  es `< 3`, la cola se descarta y se registra un resumen (sin relanzar la JVM). Los
+  eventos no se reenvían dos veces: el `ready` de un bridge solo se procesa una vez y la
+  cola se vacía al volcarla.
+- La reproducción es semánticamente "tarde": si un jugador entró y salió antes de
+  `ready`, Java recibe `join` y luego `leave` en orden, pero cuando llegue la respuesta
+  del `join` el jugador ya no estará y `host.players().player(uuid)` será `None`: el
+  mensaje se descarta y se registra (no se manda a otro). El `leave` se difundirá a los
+  jugadores presentes en ese momento si la sesión sigue abierta. Si el mundo ya se cerró
+  antes del `ready`, la cola se descarta con `end_server_session`.
+- Los eventos posteriores a `ready` siguen el camino directo (con la misma cola de
+  salida acotada); `player_logged_in`/`out` nunca esperan al hilo de Java.
+
+Pruebas previstas para cuando se apruebe (no ejecutadas aún): Rust con JVM falsa que
+retrasa `ready` y comprueba que los eventos se retienen y se envían una sola vez en
+orden; timeout/respuesta tardía; caída del bridge con cola pendiente; cierre de mundo y
+descarte de respuestas de la sesión anterior; entrega `join` a jugador ausente sin
+fuga a otro; `test_bridge.py` con fixture Java que registra handlers, responde varios
+mensajes, lanza excepción y llena la cola (`BUSY`); y una verificación en juego temporal
+con `player_logged_in`/`out` (entrada del dueño en singleplayer y salida al cerrar
+mundo, sin tocar instancias reales).
