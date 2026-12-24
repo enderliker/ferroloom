@@ -127,6 +127,18 @@ def main() -> None:
             manifest = archive.read("horizon-mod.toml").decode()
         assert 'version = "1.1.0"' in manifest, manifest
 
+        # A Fabric version with leading zeros is normalized for Horizon's manifest.
+        meta["version"] = "26.09.15-26.3-fabric"
+        temp_jar = mods_dir / "ruby-new.tmp"
+        rewrite_jar(ruby_jar, temp_jar, {meta_name: json.dumps(meta).encode()})
+        ruby_jar.unlink()
+        temp_jar.rename(ruby_jar)
+        report, out, err = run_sync(instance)
+        assert report.generated == ["ferroloom_content"], (report, out, err)
+        with zipfile.ZipFile(ruby_hmod) as archive:
+            manifest = archive.read("horizon-mod.toml").decode()
+        assert 'version = "26.9.15-26.3-fabric"' in manifest, manifest
+
         # Removing the jar removes only its generated hmod and enable line.
         ruby_jar.unlink()
         report, out, err = run_sync(instance)

@@ -206,11 +206,23 @@ def _collect_translations(files: dict[str, bytes]) -> dict[str, str]:
     return translations
 
 
+def _horizon_version(value: object) -> str:
+    """Map Fabric versions like 26.09.15-26.3-fabric to a valid Horizon semver."""
+    text = str(value).strip()
+    match = re.match(r"^(\d+(?:\.\d+)*)(.*)$", text)
+    if not match:
+        return text
+    core = [str(int(part)) for part in match.group(1).split(".")]
+    while len(core) < 3:
+        core.append("0")
+    return ".".join(core) + match.group(2)
+
+
 def _manifest_text(meta: dict, extra_namespaces: list[str]) -> str:
     lines = [
         f"id = {json.dumps(meta['id'])}",
         f"name = {json.dumps(meta.get('name', meta['id']))}",
-        f"version = {json.dumps(str(meta.get('version', '0.1.0')))}",
+        f"version = {json.dumps(_horizon_version(meta.get('version', '0.1.0')))}",
         f"description = {json.dumps(meta.get('description', ''))}",
         'api = "0.2"',
         'side = "both"',
