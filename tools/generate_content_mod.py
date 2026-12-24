@@ -148,6 +148,9 @@ def _item_declaration(item: dict) -> dict:
     rarity = item.get("rarity")
     if rarity and rarity != "common":
         declaration["rarity"] = rarity
+    block = item.get("block")
+    if block:
+        declaration["block"] = block
     return declaration
 
 

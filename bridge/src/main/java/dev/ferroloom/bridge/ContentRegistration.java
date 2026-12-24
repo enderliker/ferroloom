@@ -8,6 +8,8 @@ public final class ContentRegistration {
     public String template;
     public Integer maxStackSize;
     public String rarity;
+    /** Vanilla block placed by this item, when it is a BlockItem outside the mod's blocks. */
+    public String block;
 
     public ContentRegistration() {
     }

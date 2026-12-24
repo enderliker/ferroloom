@@ -472,6 +472,7 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                 continue;
             }
             Item item = entry.getValue();
+            String block = null;
             if (item instanceof BlockItem blockItem) {
                 Identifier blockId = BuiltInRegistries.BLOCK.getKey(blockItem.getBlock());
                 if (blockId != null && namespaces.contains(blockId.getNamespace())) {
@@ -487,15 +488,27 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                     }
                     continue;
                 }
+                if (!"net.minecraft.world.item.BlockItem".equals(item.getClass().getName())) {
+                    result.omittedItems.add(id.toString());
+                    result.warnings.add("item " + id + ": BlockItem class "
+                            + item.getClass().getName()
+                            + " is not representable yet; item skipped");
+                    continue;
+                }
+                if (blockId != null) {
+                    block = blockId.toString();
+                }
             }
             ItemStack stack = new ItemStack(item);
-            result.items.add(new ContentRegistration(
+            ContentRegistration registration = new ContentRegistration(
                     "item",
                     id.toString(),
                     item.getClass().getName(),
                     templateForItem(item),
                     item.getDefaultMaxStackSize(),
-                    stack.getRarity().name().toLowerCase(Locale.ROOT)));
+                    stack.getRarity().name().toLowerCase(Locale.ROOT));
+            registration.block = block;
+            result.items.add(registration);
         }
         captureCreativeTabs(namespaces, result);
         collectUnsupportedRegistries(namespaces, result);

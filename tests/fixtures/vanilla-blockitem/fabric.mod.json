@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "ferroloom_vanilla_item",
+  "version": "1.0.0",
+  "name": "FerroLoom Vanilla BlockItem Fixture",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.ferroloom.fixture.vanilla.VanillaBlockItemMod"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "*",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

@@ -403,7 +403,7 @@ def _classify_block_ref(name: str) -> tuple[str, str] | None:
     if rest == "EntityBlock" or rest.startswith("entity/"):
         return ("blocker", f"block entities no representables ({name})")
     if rest == "Blocks":
-        return ("partial", "referencia bloques vanilla; solo es seguro si no crea BlockItem/estados a partir de ellos")
+        return None
     if rest.startswith("state/"):
         if rest in {"state/BlockState", "state/BlockBehaviour", "state/BlockBehaviour$Properties"}:
             return None

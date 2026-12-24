@@ -307,6 +307,9 @@ final class Bridge {
                 if (registration.rarity != null) {
                     item.addProperty("rarity", registration.rarity);
                 }
+                if (registration.block != null) {
+                    item.addProperty("block", registration.block);
+                }
                 items.add(item);
             }
             content.add("items", items);
