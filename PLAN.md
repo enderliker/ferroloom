@@ -3687,3 +3687,62 @@ Prueba en clon limpio (`<clon-limpio>`), con launcher home, `HORIZON_HOME` y
 Suite Python completa (12 scripts), `cargo test --offline` (45 tests), `cargo fmt --
 --check` y `cargo clippy --offline --all-targets -- -D warnings`: todo pasa tras los
 cambios. `bash -n tools/install_linux.sh` limpio.
+
+## 28. Tarea 21: CI con GitHub Actions
+
+Fecha: 2026-12-24. Sin cambios de lógica de FerroLoom ni del pin de Horizon
+(`c666da0`). Se añadieron dos workflows en `.github/workflows/` y un clasificador de
+las pruebas Python de CI.
+
+### 28.1 Workflow `ci.yml` (push y pull request)
+
+- Disparadores `push` y `pull_request`, runner alojado `ubuntu-24.04` (sin runners
+  self-hosted), permisos `contents: read` y acciones fijadas por SHA
+  (`actions/checkout`, `actions/setup-java`, `actions/setup-python` y
+  `dtolnay/rust-toolchain` para Rust 1.99.1).
+- Configura JDK 25 (Temurin), Python 3.12 y Rust 1.99.1; instala
+  `cargo-horizon-mod` del commit `c666da0ce8ba97d5542e9d321d40f9df10455e29`; prepara el
+  SDK fijado con `cargo horizon-mod check`; descarga los jars Java fijados por SHA-256
+  y compila bridge y mod de ejemplo; ejecuta `cargo fmt -- --check`,
+  `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, las
+  pruebas Python sin Minecraft y `bash -n` de todos los `.sh` versionados.
+- No descarga Minecraft ni usa claves personales.
+
+### 28.2 Pruebas Python omitidas y mostradas
+
+`tools/ci_python_tests.py` exige que todo `tools/test_*.py` esté declarado como
+ejecutable sin Minecraft o como omitido con su motivo (falla ante tests nuevos sin
+clasificar), ejecuta `tools/test_bridge.py`, imprime la lista de omitidos con su
+motivo y la vuelca también en `GITHUB_STEP_SUMMARY`. Se omiten sin ejecutarlas ni
+marcarlas como aprobadas las 11 pruebas que compilan o ejecutan contra clases locales
+de Minecraft 26.3: `test_access_widener.py`, `test_content_generation.py`,
+`test_item_use.py`, `test_mod_analysis.py`, `test_omitted_references.py`,
+`test_real_api.py`, `test_registry_registration.py`, `test_resource_loader.py`,
+`test_sounds_custom_tab.py`, `test_sync_content_mods.py` y
+`test_vanilla_block_item.py`.
+
+### 28.3 Workflow `release.yml` (solo etiquetas `v*`)
+
+- Disparador exclusivo `push` de etiquetas `v*`; permisos `contents: write` (mínimo
+  necesario para crear el borrador) y las mismas acciones fijadas por SHA.
+- Construye `target/horizon-mod/ferroloom.hmod` con `cargo horizon-mod check/build`
+  (sin Minecraft), `build/bridge/ferroloom-bridge.jar` y
+  `examples/fabric-mod/build/ferroloom-example.jar`, y valida el `.hmod`.
+- Crea una **release en borrador** con `gh release create --draft` usando
+  `github.token`: tarball con los tres artefactos, `LICENSE`, `LICENSES/*.txt`,
+  `THIRD_PARTY_NOTICES.md`, `README.md` y `SHA256SUMS`, además de esos ficheros
+  sueltos. No incluye Minecraft, jars de runtime ni mods de terceros, y no publica
+  nada.
+
+### 28.4 Verificación local
+
+Se ejecutaron en el árbol de trabajo (sin push, sin etiquetas y sin publicar):
+`cargo fmt -- --check`, `cargo clippy --locked --offline --all-targets -- -D warnings`,
+`cargo test --locked --offline` (45 tests), `python3 tools/ci_python_tests.py` (ejecuta
+`test_bridge.py` y lista los 11 omitidos) y `bash -n tools/install_linux.sh`. En una
+copia limpia temporal (solo ficheros versionados + `.horizon/sdk`) se ejecutaron
+`cargo horizon-mod check`, `cargo horizon-mod build` y
+`cargo horizon-mod check target/horizon-mod/ferroloom.hmod` (generó un `.hmod` válido
+de 75 371 bytes), y se simuló el empaquetado `dist/` con artefactos, licencias,
+`SHA256SUMS` y tarball. La sintaxis YAML de ambos workflows se validó localmente. Los
+workflows no se ejecutaron en GitHub Actions desde este entorno.

@@ -1,0 +1,98 @@
+name: Release en borrador
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  draft-release:
+    name: Construir artefactos y crear borrador
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Configurar JDK 25
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Configurar Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+
+      - name: Configurar Rust 1.99.1
+        uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # rama 1.99.1 fijada por commit
+        with:
+          components: rustfmt, clippy
+
+      - name: Instalar cargo-horizon-mod del pin c666da0
+        run: >-
+          cargo install --locked
+          --git https://github.com/horizon-rust/horizon
+          --rev c666da0ce8ba97d5542e9d321d40f9df10455e29
+          cargo-horizon-mod
+
+      - name: Descargar jars Java fijados y compilar bridge y mod de ejemplo
+        run: |
+          python3 tools/fetch_jvm_libs.py
+          python3 tools/build_bridge.py
+          python3 tools/build_example_mod.py
+
+      - name: Construir y validar el mod nativo .hmod (sin Minecraft)
+        run: |
+          cargo horizon-mod check
+          cargo horizon-mod build
+          cargo horizon-mod check target/horizon-mod/ferroloom.hmod
+
+      - name: Preparar artefactos distribuibles con sus licencias
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          dist="dist/ferroloom-${TAG}"
+          mkdir -p "$dist/LICENSES"
+          cp target/horizon-mod/ferroloom.hmod "$dist/"
+          cp build/bridge/ferroloom-bridge.jar "$dist/"
+          cp examples/fabric-mod/build/ferroloom-example.jar "$dist/"
+          cp LICENSE THIRD_PARTY_NOTICES.md README.md "$dist/"
+          cp LICENSES/*.txt "$dist/LICENSES/"
+          (
+            cd "$dist"
+            sha256sum ferroloom.hmod ferroloom-bridge.jar ferroloom-example.jar > SHA256SUMS
+          )
+          tar -C dist -czf "dist/ferroloom-${TAG}-dist.tar.gz" "ferroloom-${TAG}"
+          find dist -maxdepth 3 -type f | sort
+
+      - name: Crear release en borrador
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          dist="dist/ferroloom-${TAG}"
+          assets=(
+            "dist/ferroloom-${TAG}-dist.tar.gz"
+            "$dist/ferroloom.hmod"
+            "$dist/ferroloom-bridge.jar"
+            "$dist/ferroloom-example.jar"
+            "$dist/LICENSE"
+            "$dist/THIRD_PARTY_NOTICES.md"
+            "$dist/README.md"
+            "$dist/SHA256SUMS"
+          )
+          for license in "$dist"/LICENSES/*.txt; do
+            assets+=("$license")
+          done
+          gh release create "$TAG" "${assets[@]}" \
+            --draft \
+            --title "FerroLoom $TAG" \
+            --generate-notes

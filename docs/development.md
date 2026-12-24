@@ -193,16 +193,59 @@ Notas:
   haber abierto el mundo y volcado las líneas de `[ferroloom]` en `latest.log`.
 - El crash report debe listar `Native Mods: ferroloom 0.1.0, horizon_inventory 0.1.0`.
 
+## Integración continua (GitHub Actions)
+
+Los workflows están en `.github/workflows/`:
+
+- **`ci.yml`** se ejecuta en cada push y pull request, con `contents: read`, en
+  `ubuntu-24.04` (runner alojado por GitHub) y acciones fijadas por SHA. Configura
+  JDK 25, Python 3.12 y Rust 1.99.1, instala `cargo-horizon-mod` del commit
+  `c666da0ce8ba97d5542e9d321d40f9df10455e29`, prepara el SDK fijado con
+  `cargo horizon-mod check`, descarga los jars Java fijados por SHA-256 y ejecuta
+  `cargo fmt -- --check`, `cargo clippy --locked --all-targets -- -D warnings`,
+  `cargo test --locked`, las pruebas Python sin Minecraft
+  (`tools/ci_python_tests.py`) y `bash -n` de todos los `.sh` versionados.
+- **`release.yml`** se ejecuta **solo** al empujar una etiqueta `v*`, con
+  `contents: write` (permiso mínimo necesario para crear el borrador) y las mismas
+  acciones fijadas por SHA. Construye y valida `target/horizon-mod/ferroloom.hmod`,
+  `build/bridge/ferroloom-bridge.jar` y `examples/fabric-mod/build/ferroloom-example.jar`
+  sin Minecraft ni jars de terceros en la release, y crea una **release en borrador**
+  (`gh release create --draft`) con los artefactos, `LICENSE`, `LICENSES/`,
+  `THIRD_PARTY_NOTICES.md`, `README.md`, `SHA256SUMS` y un tarball conjunto. No
+  publica la release ni sube nada al repositorio.
+
+Ningún workflow descarga Minecraft ni usa claves o credenciales personales: solo usa
+el `github.token` del runner para crear el borrador.
+
+### Pruebas Python omitidas en CI
+
+`tools/ci_python_tests.py` exige clasificar cada `tools/test_*.py` como ejecutable sin
+Minecraft o como omitido con su motivo; si aparece un test nuevo sin clasificar,
+falla. Además deja la lista en el log y en el resumen del job. En la actualidad:
+
+- Se ejecuta `tools/test_bridge.py` (bridge Java, Fabric Loader y jars de `runtime/`,
+  sin clases de Minecraft).
+- Se omiten, sin ejecutarlas ni marcarlas como aprobadas, porque necesitan una
+  instalación local de Minecraft 26.3 para compilar o ejecutar contra sus clases:
+  `test_access_widener.py`, `test_content_generation.py`, `test_item_use.py`,
+  `test_mod_analysis.py`, `test_omitted_references.py`, `test_real_api.py`,
+  `test_registry_registration.py`, `test_resource_loader.py`,
+  `test_sounds_custom_tab.py`, `test_sync_content_mods.py` y
+  `test_vanilla_block_item.py`.
+
+Esas pruebas se siguen ejecutando localmente con la suite completa descrita arriba.
+
 ## Estructura del repositorio
 
 ```text
+.github/workflows/      # ci.yml (push/PR) y release.yml (etiquetas v*, borrador)
 horizon-mod.toml        # manifiesto Horizon: id ferroloom, side both, pin c666da0 / 26.3
 Cargo.toml / Cargo.lock # mod nativo Rust mod-ferroloom
 src/                    # lib.rs, config.rs, ipc.rs, bridge.rs, actions.rs y tests Rust
 bridge/                 # bridge Java (protocolo NDJSON, launcher sin Knot/Mixin)
 examples/fabric-mod/    # mod Fabric de ejemplo (ferroloom-example)
 tools/                  # fetch_jvm_libs.py, build_*.py, analyze_mod.py, sync_content_mods.py,
-                        # install_dev.py, install_linux.sh y tests
+                        # install_dev.py, install_linux.sh, ci_python_tests.py y tests
 tests/fixtures/         # fixtures Java usados por los tests
 docs/                   # notas de verificación por tarea y esta guía
 LICENSE / LICENSES/     # GPL-3.0-only y textos de licencias de terceros
