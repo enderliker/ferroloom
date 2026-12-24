@@ -39,6 +39,7 @@ import net.minecraft.server.Bootstrap;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.flag.FeatureFlagSet;
+import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.Item;
@@ -352,6 +353,7 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                 problems.add("map color id " + mapColor + " is outside Horizon's 0..61 range");
             }
             if (!problems.isEmpty()) {
+                result.omittedBlocks.add(id.toString());
                 for (String problem : problems) {
                     result.warnings.add("block " + id + ": " + problem + "; block skipped");
                 }
@@ -394,11 +396,13 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
             Identifier itemId = BuiltInRegistries.ITEM.getKey(blockItem);
             registration.blockItemId = itemId == null ? null : itemId.toString();
             if (itemId == null || !itemId.equals(id)) {
+                result.omittedBlocks.add(id.toString());
                 result.warnings.add("block " + id + ": block item id " + registration.blockItemId
                         + " differs from the block id; block skipped (not substituted)");
                 continue;
             }
             if (!"net.minecraft.world.item.BlockItem".equals(blockItem.getClass().getName())) {
+                result.omittedBlocks.add(id.toString());
                 result.warnings.add("block " + id + ": block item class "
                         + blockItem.getClass().getName()
                         + " is not representable yet; block skipped");
@@ -412,6 +416,7 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
             } else if (itemDescription.equals(descriptionId)) {
                 registration.useBlockDescriptionPrefix = false;
             } else {
+                result.omittedBlocks.add(id.toString());
                 result.warnings.add("block " + id + ": block item description id "
                         + descriptionId + " is not representable yet; block skipped");
                 continue;
@@ -459,6 +464,9 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                 if (blockId != null && namespaces.contains(blockId.getNamespace())) {
                     // The block declaration generates its own block item; skipped blocks
                     // already have a warning and must not silently become a plain item.
+                    if (!blockIds.contains(blockId.toString())) {
+                        result.omittedItems.add(id.toString());
+                    }
                     if (!blockIds.contains(blockId.toString())
                             && !skippedBlockIds.contains(blockId.toString())) {
                         result.warnings.add("item " + id + ": BlockItem for block " + blockId
@@ -554,7 +562,7 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                     Identifier.fromNamespaceAndPath("minecraft", path)));
         }
         CreativeModeTab.ItemDisplayParameters parameters = new CreativeModeTab.ItemDisplayParameters(
-                FeatureFlagSet.of(), true, null);
+                FeatureFlags.VANILLA_SET, true, null);
         for (ResourceKey<CreativeModeTab> key : keys) {
             Event<CreativeModeTabEvents.ModifyOutput> event =
                     CreativeModeTabEventsImpl.getModifyOutputEvent(key);

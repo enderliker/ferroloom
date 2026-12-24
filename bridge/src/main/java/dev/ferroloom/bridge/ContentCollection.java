@@ -10,5 +10,7 @@ public final class ContentCollection {
     public List<ContentRegistration> items = new ArrayList<>();
     public List<BlockRegistration> blocks = new ArrayList<>();
     public List<String> warnings = new ArrayList<>();
+    public List<String> omittedItems = new ArrayList<>();
+    public List<String> omittedBlocks = new ArrayList<>();
     public Map<String, List<String>> creativeTabItems = new LinkedHashMap<>();
 }

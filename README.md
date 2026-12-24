@@ -140,6 +140,7 @@ python3 tools/build_example_mod.py
 python3 tools/test_bridge.py
 python3 tools/test_item_use.py
 python3 tools/test_access_widener.py
+python3 tools/test_omitted_references.py
 cargo test
 cargo fmt -- --check
 cargo clippy --all-targets -- -D warnings
@@ -160,6 +161,9 @@ Resultados esperados:
   (mod propio con `accessWidener` sobre un campo privado y uso de un constructor/clase
   ampliados por el class tweaker de Fabric API; requiere el jar local de Minecraft
   26.3; no modifica el jar en disco).
+- `tools/test_omitted_references.py`: `Omitted reference validation test passed.`
+  (fixture propio que referencia un bloque omitido en receta, tag, loot table y
+  pestaña; comprueba el rechazo completo y que se conserva la versión anterior).
 - `python3 tools/test_sync_content_mods.py`: prueba de la sincronización de contenido
   (requiere el jar local de Minecraft 26.3 y `cargo horizon-mod`).
 - `cargo test`: 45 tests pasan. Los tests de integración

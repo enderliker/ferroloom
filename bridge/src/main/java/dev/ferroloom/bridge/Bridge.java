@@ -355,6 +355,16 @@ final class Bridge {
                 logger.warn("content warning: {}", warning);
             }
             content.add("warnings", warnings);
+            JsonArray omittedItems = new JsonArray();
+            for (String id : collection.omittedItems) {
+                omittedItems.add(id);
+            }
+            content.add("omittedItems", omittedItems);
+            JsonArray omittedBlocks = new JsonArray();
+            for (String id : collection.omittedBlocks) {
+                omittedBlocks.add(id);
+            }
+            content.add("omittedBlocks", omittedBlocks);
             JsonObject creativeTabs = new JsonObject();
             for (Map.Entry<String, List<String>> entry : collection.creativeTabItems.entrySet()) {
                 JsonArray tabItems = new JsonArray();

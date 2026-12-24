@@ -3045,3 +3045,142 @@ personalizados/estados y la coherencia de recetas/loot tables en el `.hmod`, que
 The Copper Rail generando un paquete vacío que además hace fallar la carga de Horizon.
 No se ha declarado compatible ningún mod: The Copper Rail solo termina `onInitialize`,
 pero su contenido generado no funciona en el juego.
+
+## 23. Tarea 16: validación de referencias a contenido omitido y análisis de `Missing intrusive holder`
+
+Fecha: 2026-12-23. Prioridad: un `.hmod` generado no puede impedir que se abra el
+juego. Con The Copper Rail (sección 22) una receta apuntaba a un ítem omitido y
+Horizon fallaba al cargar el mundo; `cargo horizon-mod check` no detectaba esa
+referencia. Se implementó la validación/rechazo, se conservó la versión anterior y se
+verificó en una instancia temporal que el mundo abre. Después se investigó el error
+`Missing intrusive holder` de pociones y menús **sin implementar** su solución.
+
+### 23.1 Implementación de la validación antes de instalar
+
+- **Bridge Java**:
+  - `ContentCollection` añade `omittedItems` y `omittedBlocks`.
+    `FabricCommandAdapter.collectBlocks` registra en `omittedBlocks` todo bloque que
+    se omite (clase no simple, block entity, propiedades de estado, sonido/map color no
+    representables, BlockItem con id/clase/description id incompatible) y
+    `collectContent` registra en `omittedItems` los `BlockItem` cuyo bloque fue omitido.
+    `Bridge.writeContentReport` escribe `omittedItems` y `omittedBlocks` en el content
+    report.
+  - Se corrigió `captureCreativeTabs` para invocar los eventos con
+    `FeatureFlags.VANILLA_SET` en vez de `FeatureFlagSet.of()`: con el conjunto vacío,
+    `Item.isEnabled(...)` devolvía `false` para todos los ítems y `creativeTabItems`
+    quedaba vacío; ahora las referencias de pestañas se observan y validan de verdad.
+- **`tools/generate_content_mod.py`**:
+  - Nuevas funciones `_reference_kind`, `_json_strings` y
+    `_validate_omitted_references`. Antes de escribir el árbol ni el `.hmod`, se
+    recorren los ficheros que se van a empaquetar en:
+    - `data/<ns>/recipe/` y `data/<ns>/recipes/`;
+    - `data/<ns>/loot_table/` y `data/<ns>/loot_tables/`;
+    - `data/<ns>/tags/`;
+    - `data/<ns>/horizon/creative_tab/` (incluida la pestaña sintética generada);
+    y se comprueba que ningún valor/string JSON coincide con un id de
+    `omittedItems`/`omittedBlocks`. También se revisan los ids de
+    `creativeTabItems` del content report (eventos `CreativeModeTabEvents` de Fabric).
+  - Los JSON inválidos en esas categorías también rechazan la generación con un error
+    claro. Si hay cualquier dependencia de contenido omitido se lanza un
+    `RuntimeError` antes de borrar/escribir el árbol o el `.hmod`:
+    `mod <id> depends on omitted content; refusing partial package: <referencia> ...`
+    (se listan todas las referencias encontradas, no solo la primera).
+  - `sync_content_mods.py` ya ejecutaba la generación en un directorio temporal y solo
+    escribía el `.hmod` tras generarlo correctamente; al recibir la excepción deja
+    intactos el `.hmod` anterior, `content-state.json`, `horizon-mods.txt` y cualquier
+    otro fichero de la instancia. No se instala una versión a medias.
+  - Reejecutado el caso real de The Copper Rail 0.9.12 en una instancia temporal:
+    ahora `sync_content_mods.py` lo rechaza (`0 generated ... 1 failed`) con el
+    mensaje que lista `tag .../mineable/pickaxe.json`, `tag .../rails.json`,
+    `loot_table .../copper_rail.json` y `recipe .../copper_rail.json` referenciando
+    `thecopperrail:copper_rail`, y no crea `horizon-mods/thecopperrail.hmod`.
+
+### 23.2 Fixture y pruebas
+
+- **Fixture propio**: `tests/fixtures/omitted-reference` (`ferroloom_omitted`). Registra
+  siempre un bloque simple representable (`simple_block` con BlockItem, assets, receta,
+  loot table y tag válidos). La variante rota (recurso `broken.mode`, versión 1.1.0)
+  registra además `custom_block` (`CustomBlock extends Block`, omitido por el puente) y
+  lo referencia en:
+  - `data/ferroloom_omitted/recipe/custom_block.json`;
+  - `data/ferroloom_omitted/loot_table/blocks/custom_block.json`;
+  - `data/ferroloom_omitted/tags/block/custom_blocks.json`;
+  - una pestaña creativa vía `CreativeModeTabEvents` (`minecraft:building_blocks`).
+- **`tools/test_omitted_references.py`**:
+  - La versión válida genera un `.hmod` con `simple_block` (0 items, 1 block, 9
+    ficheros) y `cargo horizon-mod check` pasa.
+  - La versión rota es rechazada por `generate_content_mod` antes de escribir nada:
+    el mensaje contiene las cuatro referencias (`recipe`, `loot table`, `tag` y
+    `creative tab`) al ítem/bloque omitido `ferroloom_omitted:custom_block`, y no
+    existe ni el árbol ni el `.hmod` en el directorio de salida.
+  - En `sync_content_mods.py`, tras generar la versión válida se sustituye el jar por
+    la versión rota: el sync reporta `failed`, el `.hmod` anterior conserva exactamente
+    sus bytes, `content-state.json` y `horizon-mods.txt` no cambian y no quedan
+    ficheros temporales/hmod nuevos.
+- **Verificación en instancia temporal**: se creó una instancia temporal con el jar
+  válido y se sincronizó (`.hmod` generado); se sustituyó por el jar roto y el sync lo
+  rechazó conservando el `.hmod` anterior; se instaló el runtime del bridge y se abrió
+  un mundo nuevo `T16Omitted` con `horizon-client --headless` (sin ventana). El juego
+  **abrió el mundo**, terminó con código 0 y los comandos
+  `/give @s ferroloom_omitted:simple_block 1` y
+  `/execute if items entity @s hotbar.* ferroloom_omitted:simple_block` pasaron
+  (`Gave 1 [Simple Block]`, `Test passed. Count: 1`). El puente cargó el jar roto para
+  ejecutar su entrypoint, pero el contenido instalado siguió siendo la versión válida
+  anterior; el mundo abrió sin el crash de recetas desconocidas de Copper Rail.
+- **Suite**: `python3 tools/test_omitted_references.py` pasa;
+  `test_bridge.py`, `test_real_api.py`, `test_item_use.py`,
+  `test_access_widener.py`, `test_content_generation.py` y
+  `test_sync_content_mods.py` pasan; `cargo test --offline` (45 tests),
+  `cargo fmt -- --check` y `cargo clippy --offline --all-targets -- -D warnings`
+  limpios.
+
+### 23.3 Investigación de `Missing intrusive holder` (propuesta, NO implementada)
+
+Los dos fallos restantes de la sección 22 (`adventurerscookbook:vitality_potion` en
+`BuiltInRegistries.POTION` y `copperhopper:copper_hopper` en
+`BuiltInRegistries.MENU`) tienen la misma causa en el adaptador sin Mixin:
+
+- En Minecraft 26.3, `MappedRegistry` tiene un campo privado
+  `unregisteredIntrusiveHolders`. Su constructor decide si es un `Map` (registros
+  creados con `registerDefaultedWithIntrusiveHolders`/`registerSimpleWithIntrusiveHolders`)
+  o `null` (registros normales). `freeze()` exige que el mapa esté vacío y después lo
+  pone a `null` en ambos casos.
+  En `BuiltInRegistries` 26.3 solo son intrusivos `FLUID`, `BLOCK`, `ENTITY_TYPE`,
+  `ITEM` y `BLOCK_ENTITY_TYPE`; `POTION` y `MENU` se crean con `registerSimple` y son
+  **no intrusivos**.
+- `MappedRegistry.register(key, value, info)` (línea 113 en el jar 26.3) hace:
+  - si `unregisteredIntrusiveHolders != null`: `remove(value)` debe devolver el
+    `Holder.Reference` creado antes por `createIntrusiveHolder` (es lo que usan los
+    constructores de `Item` y `Block`); si no lo encuentra lanza
+    `AssertionError: Missing intrusive holder for <key>:<value>`;
+  - si el mapa es `null`: crea el holder normal en `byKey.computeIfAbsent(...)`.
+- `FabricCommandAdapter.bootstrap()` ejecuta `Bootstrap.bootStrap()` (que deja los
+  registros congelados y con `unregisteredIntrusiveHolders == null`) y luego, al
+  desbloquearlos, escribe `unregisteredIntrusiveHolders = new IdentityHashMap<>()` en
+  **todos** los `MappedRegistry`. Eso fuerza a `POTION` y `MENU` (no intrusivos) a
+  entrar por la rama intrusiva: el mapa está vacío para el nuevo valor y salta el
+  `AssertionError`. En `ITEM`/`BLOCK` sí hace falta el mapa para que
+  `createIntrusiveHolder` funcione, por eso el contenido propio y el bloque simple del
+  fixture sí registran.
+
+**Propuesta para resolverlo (sin implementar en esta tarea):**
+
+1. En el desbloqueo de registros del adaptador, separar ambos casos. Para cada
+   `MappedRegistry`, poner `frozen = false`, pero asignar
+   `unregisteredIntrusiveHolders = new IdentityHashMap<>()` **solo** a los registros
+   que originalmente aceptan holders intrusivos (`BuiltInRegistries.BLOCK`, `ITEM`,
+   `FLUID`, `ENTITY_TYPE`, `BLOCK_ENTITY_TYPE`, idealmente identificados por una lista
+   explícita derivada de `BuiltInRegistries` o por su `Registry.key()`); dejar el campo
+   como `null` en `POTION`, `MENU` y el resto de registros no intrusivos. Así
+   `Registry.register`/`registerForHolder` en pociones y menús usará la creación normal
+   de `Holder.Reference` en `byKey`, mientras los constructores de `Item`/`Block`
+   seguirán teniendo su holder intrusivo.
+2. Como comprobación de regresión, añadir un test/fixture que registre una poción y un
+   `MenuType` en una instancia temporal, además de ítems/bloques, y volver a ejecutar
+   Adventurer's CookBook y Copper Hopper para observar su siguiente fallo real (previsiblemente
+   bloques personalizados/block entities, Mixin, etc.).
+3. No se propone tocar `MappedRegistry` ni el jar de Minecraft en disco: el cambio es
+   solo la reapertura selectiva de los campos de instancia en el adaptador. Si en el
+   futuro se necesita soportar tags dinámicos, habría que revisar además
+   `frozenTags`/`allTags` tras añadir entradas, pero para el error actual la causa y el
+   cambio mínimo están acotados al mapa intrusivo.

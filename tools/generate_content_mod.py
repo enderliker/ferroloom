@@ -46,6 +46,80 @@ BLOCK_PROPERTY_KEYS = {
 }
 
 
+def _reference_kind(name: str) -> str | None:
+    parts = name.split("/")
+    if len(parts) < 4 or parts[0] != "data":
+        return None
+    kind = parts[2]
+    if kind in ("recipe", "recipes"):
+        return "recipe"
+    if kind in ("loot_table", "loot_tables"):
+        return "loot table"
+    if kind == "tags":
+        return "tag"
+    if kind == "horizon" and len(parts) >= 5 and parts[3] == "creative_tab":
+        return "creative tab"
+    return None
+
+
+def _json_strings(value: object) -> list[str]:
+    strings: list[str] = []
+    if isinstance(value, str):
+        strings.append(value)
+    elif isinstance(value, list):
+        for item in value:
+            strings.extend(_json_strings(item))
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            strings.extend(_json_strings(key))
+            strings.extend(_json_strings(item))
+    return strings
+
+
+def _validate_omitted_references(
+    metadata: dict,
+    files: dict[str, bytes],
+    content_report: dict,
+    omitted_ids: set[str],
+) -> None:
+    if not omitted_ids:
+        return
+    problems: list[str] = []
+    seen: set[str] = set()
+
+    def add(problem: str) -> None:
+        if problem not in seen:
+            seen.add(problem)
+            problems.append(problem)
+
+    for name in sorted(files):
+        kind = _reference_kind(name)
+        if kind is None:
+            continue
+        try:
+            parsed = json.loads(files[name].decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"cannot validate {kind} {name}: invalid JSON: {exc}") from exc
+        for value in _json_strings(parsed):
+            if value in omitted_ids:
+                add(f"{kind} {name} references omitted item/block {value}")
+
+    creative_tabs = content_report.get("creativeTabItems") or {}
+    if isinstance(creative_tabs, dict):
+        for tab, ids in sorted(creative_tabs.items()):
+            if not isinstance(ids, list):
+                continue
+            for item_id in ids:
+                if isinstance(item_id, str) and item_id in omitted_ids:
+                    add(f"creative tab {tab} references omitted item/block {item_id}")
+
+    if problems:
+        raise RuntimeError(
+            f"mod {metadata['id']} depends on omitted content; refusing partial package: "
+            + "; ".join(problems)
+        )
+
+
 def _copy_mod_files(jar: zipfile.ZipFile, namespaces: set[str], files: dict[str, bytes]) -> None:
     for name in sorted(jar.namelist()):
         if name.endswith("/"):
@@ -283,6 +357,10 @@ def generate_content_mod(
         files[f"data/{metadata['id']}/horizon/creative_tab/items.json"] = (
             json.dumps(creative_tab, ensure_ascii=False, indent=2) + "\n"
         ).encode("utf-8")
+
+    omitted_ids = set(content_report.get("omittedItems") or [])
+    omitted_ids.update(content_report.get("omittedBlocks") or [])
+    _validate_omitted_references(metadata, files, content_report, omitted_ids)
 
     manifest = _manifest_text(metadata, extra_namespaces)
     out_dir = out_dir.resolve()
