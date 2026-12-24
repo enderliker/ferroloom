@@ -3285,3 +3285,185 @@ de pociones/menús o quedan en el siguiente punto real:
   aplica y el `Supplier` sigue devolviendo un `ImmutableMap`. No se generó `.hmod`
   (`0 generated ... 1 failed`). Sigue pendiente Mixin/Fabric API Mixin para ese mapa y
   el modelo de bloques personalizados.
+
+## 25. Tarea 18: alcance de la versión 0.1, análisis estático previo y prueba de 5 mods de Modrinth
+
+Fecha: 2026-12-24. Se definió en `README.md` el alcance público de la versión 0.1
+(ítems, bloques sencillos, recetas y comandos, con sus límites), se añadió el comando
+`tools/analyze_mod.py` para analizar un jar **sin ejecutar código del mod** antes de
+instalarlo y se buscaron y probaron 5 mods Fabric 26.3 de código abierto de Modrinth en
+instancias temporales aisladas. No se tocó `ferroloom-test`, no se abrió ninguna
+ventana y no se modificó el jar de Minecraft en disco.
+
+### 25.1 Alcance de la versión 0.1 en README
+
+`README.md` tiene ahora una sección **«Versión 0.1: alcance y límites»** que define:
+
+- **Incluido**: ítems simples (`Item` base, `max_stack_size`/`rarity`, recursos y
+  recetas propias; los `BlockItem` de bloques sencillos se generan con el bloque; la
+  pestaña creativa es propia del mod y no se editan pestañas vanilla), bloques sencillos
+  (`net.minecraft.world.level.block.Block` directo, sin estados/block entity, con
+  `BlockItem` del mismo id y recursos/loot/tags del jar), recetas vanilla de data pack
+  en namespaces propios, comandos `CommandRegistrationCallback`/`FerroLoomCommands`, el
+  subconjunto experimental de `Item.use` con acciones diferidas ya soportadas, y
+  `sync_content_mods.py` + el nuevo análisis estático previo.
+- **Límites claros**: solo entrypoint `main`; sin Mixin/MixinExtras ni transformación
+  general (solo class tweakers de acceso); sin submódulos de Fabric API como ids de mod
+  separados (`fabric-api` sí está satisfecho); sin subclases propias de ítem/bloque,
+  comidas/componentes/durabilidad, block entities, entidades, menús, pociones, fluidos,
+  recetas con tipos/serializers propios, pestañas registradas, networking, worldgen/
+  dimensiones ni render cliente; recursos solo en namespaces propios válidos
+  (`[a-z0-9_]{1,64}`, se ignoran `assets/minecraft/**` y `data/minecraft/**` fuera de
+  `tags/**`); sin jars anidados/nativos; comandos sin contexto real de jugador/servidor/
+  mundo; sin servidor dedicado ni sandbox; limitaciones conocidas del cliente headless.
+
+### 25.2 Comando de análisis estático (`tools/analyze_mod.py`)
+
+Se añadió `tools/analyze_mod.py` (solo biblioteca estándar de Python). No lanza JVM ni
+ejecuta `onInitialize` ni carga clases del mod: abre el ZIP en solo lectura, parsea
+`fabric.mod.json`, inspecciona recursos JSON y parsea los `.class` (constant pool,
+clase base, interfaces, referencias de campos/métodos y descriptores) para clasificar el
+jar.
+
+- **Uso**: `python3 tools/analyze_mod.py <jar>` imprime `Archivo`, `Mod`, `Veredicto` y
+  los motivos agrupados en `[bloqueo]`, `[parcial]` y `[soportado/detectado]`;
+  `--json` emite un objeto con `verdict`, `blockers`, `partial_reasons`, `supported` y
+  `resources`.
+- **Códigos de salida**: 0 `compatible`, 1 `parcial`, 2 `no compatible`, 3 error de
+  lectura (jar inexistente/inválido).
+- **Veredictos**:
+  - `no compatible`: hay un bloqueo definido (metadatos/ids/namespaces inválidos,
+    `environment: server`, falta `main`, entrypoint `preLaunch` o adapter no Java,
+    Mixin/plugin/config no vacía, directiva no soportada en access widener/class
+    tweaker, jars anidados o librerías nativas, dependencia de un submódulo `fabric-*`
+    no expuesto, registro fuera de `ITEM`/`BLOCK` como `POTION`/`MENU`/
+    `CREATIVE_MODE_TAB`/`BLOCK_ENTITY_TYPE`/`ENTITY_TYPE`/`FLUID`/`RECIPE_SERIALIZER`,
+    subclase propia o clase no simple de bloque, `EntityBlock`, receta con tipo no
+    vanilla, JSON inválido en recursos copiados, o recursos solo en
+    `assets/minecraft`/`data/minecraft` no tags que el generador no copia).
+  - `parcial`: hay contenido soportado o posible, pero también partes no verificables
+    estáticamente o fuera del subconjunto fiel: entrypoints `client`/`server`,
+    subclase propia de `Item`, propiedades de `Item.Properties`/`BlockBehaviour.Properties`
+    no conservadas, reflexión/`Class.forName`/nombres obfuscados multiversión,
+    worldgen/biomas/dimensiones, networking, APIs de Fabric/Minecraft no modeladas,
+    comandos que usan contexto de jugador/servidor, recursos de `minecraft` no
+    copiados junto a otros sí copiados, funciones de datapack o clases Mixin no
+    declaradas. También es `parcial` si no se detectó contenido del alcance 0.1 de
+    forma estática. No se declara `compatible` si queda algo sin clasificar.
+  - `compatible`: no hay bloqueos ni salvedades y se detectó contenido del alcance
+    (registro en `BuiltInRegistries.ITEM`/`BLOCK`, comandos, o recursos/recetas
+    propios). El propio comando imprime la nota de que es un veredicto solo estático y
+    no garantiza el resultado de `onInitialize`.
+- **Hallazgo durante las pruebas**: el puente satisface el mod `fabric-api`, pero no
+  expone los submódulos de Fabric API (`fabric-resource-loader-v0`, etc.) como ids de
+  mod independientes. Un `depends` de uno de ellos falla en la resolución de Fabric
+  Loader (`MOD_RESOLUTION`). El analizador los marca como bloqueo desde el principio.
+- **Pruebas (`tools/test_mod_analysis.py`)**: compila fixtures temporales y comprueba:
+  - jar simple (Item + `CreativeModeTabEvents` + receta + estático que escribiría un
+    marcador si se ejecutara) → `compatible`, exit 0, y el marcador **no** existe tanto
+    con la API como con el CLI (el análisis no ejecuta código);
+  - jar con `BuiltInRegistries.POTION` → `no compatible`, exit 2;
+  - fixture `unsupported-block` con subclase de `Block` → `no compatible` con motivo
+    de bloque propio;
+  - jar con subclase propia de `Item` → `parcial`;
+  - `depends` de `fabric-resource-loader-v0` → `no compatible`;
+  - `fabric.mod.json` con config Mixin no vacía → `no compatible`;
+  - jar corrupto → `AnalysisError`.
+  Resultado: `Mod analysis test passed.`
+
+### 25.3 Búsqueda en Modrinth y prueba de 5 mods Fabric 26.3 de código abierto
+
+Se consultó la API v2 de Modrinth con facetas `versions:26.3`, `categories:fabric`,
+`project_type:mod`, licencias de código abierto y repositorio/source URL cuando aplica, y
+se revisaron metadatos, recursos y bytecode de los candidatos. Se descartó Dirt &
+Diamonds (`dirtmond`) porque Modrinth no le asigna una licencia de código abierto ni
+repositorio (licencia personalizada; el jar declara `CC0-1.0`); además, al probarlo su
+generación fallaba con `Cannot add empty stack` en `captureCreativeTabs` porque el
+callback acepta un `Block` cuyo `BlockItem` no está en `Item.BY_BLOCK` (el tracker/mixin
+de `fabric-sync` no se aplica). No se cuenta entre los 5 mods de código abierto
+probados.
+
+Los 5 mods open source probados (jars y checksums solo en `build/`/temporales, no se
+versionan):
+
+| Mod | Versión | Licencia | Fuente | URL / SHA-256 | Analizador | Resultado real |
+|---|---|---|---|---|---|---|
+| Compressed Blocks | 1.0.3 (`ZhWlIy4I`) | CC0-1.0 | https://github.com/simonLeary42/compressed_blocks | https://cdn.modrinth.com/data/bOVN93ek/versions/ZhWlIy4I/compressed_blocks-1.0.3.jar · `cbd7e39616b25d76f4cfb38981ce0d9dcf9612c8ebbb101a77cba357a702d833` | `compatible` | **Funciona** (ítems + recetas) |
+| Craft Infested Blocks | 1.0.0+mod (`UW8ACwbY`) | MIT | https://codeberg.org/jodeks-datapacks/craft-infested-blocks | https://cdn.modrinth.com/data/QyM4ptvi/versions/UW8ACwbY/craft-infested-blocks-1.0.0.jar · `83df648148a648b5f3df0278f8a031ffd95de1ffaaf59919e36687173e8cbe50` | `no compatible` | **No carga**: falta `fabric-resource-loader-v0` |
+| Simple Playtime Command | 1.1.0+mc26.3 (`PxrVrsA8`) | MIT | (sin `source_url` en Modrinth; jar del proyecto `NYnKGxNW`) | https://cdn.modrinth.com/data/NYnKGxNW/versions/PxrVrsA8/simple-playtime-command-1.1.0%2Bmc26.3.jar · `7bd966db5aadd661d0fd1b2e7bcef39a0f45b581fce57770bc0b02bc7311c382` | `parcial` | **Comando registrado, ejecución falla** por contexto sin jugador |
+| Unobtainable Blocks | 1.4.0+mc26.3 (`GECsGAPM`) | MIT | https://github.com/telecter/UnobtainableBlocks | https://cdn.modrinth.com/data/JQpkGd3T/versions/GECsGAPM/unobtainableblocks-1.4.0%2Bmc26.3.jar · `49f4354adcb802a15ffb3c31699aecac26ee9ec71dbe56cb440f5848283df25f` | `parcial` | **Parcial**: ítems existen; BlockItem vanilla no coloca bloque |
+| Stacked Blocks | 26.09.15-26.3-fabric (`VBD7okxm`) | MIT | https://github.com/axperty/stackedblocks | https://cdn.modrinth.com/data/UYrNpKJN/versions/VBD7okxm/stackedblocks-26.09.15-26.3-fabric.jar · `f5aa5b7dea64d908d19c08a8f886b5967f32477f26fa135029053c91212ce081` | `no compatible` | **Sin `.hmod`**: bloques omitidos por sonidos no mapeados y pestaña propia |
+
+Resultados detallados de la ejecución temporal (cwd y `HORIZON_HOME`/`XDG_*`/mundo
+nuevos por mod, cliente `horizon-client --headless` con command harness, copia temporal
+del launcher y `--resources` en solo lectura de `ferroloom-test`, sin modificar
+`ferroloom-test`):
+
+- **Compressed Blocks 1.0.3**: `sync_content_mods.py` generó
+  `horizon-mods/compressed_blocks.hmod` con **12 ítems, 0 bloques y 75 ficheros**
+  (incluye sus 24 recetas propias). El juego abrió el mundo (`content from 3 mod(s)`;
+  catálogo de 1670 ítems, 12 más que vanilla) y el command harness registró:
+  `/give @s compressed_blocks:compressed_stone 1` → `Gave 1 [Compressed Stone]`;
+  `/execute if items entity @s hotbar.* compressed_blocks:compressed_stone` → `Test
+  passed. Count: 1`; `/recipe give @s compressed_blocks:compressed_stone` → `Unlocked
+  1 recipe(s)`; `/clear ...` → `Removed 1 item(s)`. Los ítems usan la plantilla
+  `minecraft:stick` y una pestaña creativa propia generada; los recursos propios
+  (modelos/texturas/nombres) y las recetas cargan. Es el único mod de la muestra que
+  funciona de extremo a extremo dentro del alcance 0.1.
+- **Craft Infested Blocks 1.0.0+mod**: el análisis estático ya avisa
+  `no compatible` por requerir `fabric-resource-loader-v0`. `sync_content_mods.py`
+  falla con `MOD_RESOLUTION` (`requires any version of fabric-resource-loader-v0,
+  which is missing!`) y no crea `.hmod`. Al abrir el mundo con el jar en
+  `fabric-mods/` el puente falla la carga de mods y el juego abre sin contenido;
+  `/recipe give @s craft_infested_blocks:infested_stone` responde `Unknown recipe`.
+- **Simple Playtime Command 1.1.0+mc26.3**: `sync_content_mods.py` lo marca como
+  `skipped` (`no Horizon content found`, no genera `.hmod`, estado `skipped`), pero el
+  jar sigue en `fabric-mods/` y el bridge ejecuta su `main`. En el juego el bridge
+  carga el mod, `entrypoint ok`, registra la raíz `playtime` (`fabric commands
+  registered: playtime (0 rejected)`) y llega a `bridge ready`; al ejecutar
+  `/playtime` el handler Java falla con `CommandSyntaxException: A player is required
+  to run this command here` (`HANDLER_FAILED`) y el chat muestra
+  `[FerroLoom] Error en el mod Java (HANDLER_FAILED)`. El comando queda registrado,
+  pero no es funcional en el puente 0.1 porque necesita un jugador real. Coincide con
+  el veredicto `parcial` del analizador (`CommandSourceStack.getPlayerOrException` y
+  `ServerPlayer`/stats).
+- **Unobtainable Blocks 1.4.0+mc26.3**: el análisis da `parcial` (ítems con
+  `BlockItem` de bloques vanilla, pestaña por eventos, recursos propios). El sync
+  genera `unobtainableblocks.hmod` con **7 ítems, 0 bloques y 27 ficheros**; cada ítem
+  queda con plantilla `minecraft:stick` y rareza `epic` (sin `block`/comportamiento de
+  colocación). En el juego el mundo abre (1665 ítems, 7 más que vanilla) y
+  `/item replace entity @s hotbar.0 with unobtainableblocks:nether_portal 1` →
+  `Replaced 1 slot(s) ... [Nether Portal]`; `/execute if items ...` pasa;
+  `/give @s unobtainableblocks:fire 1` y `/clear` pasan. Sin embargo, tras equipar el
+  ítem y enviar `use_block` sobre el bloque de suelo, `/execute if block 0 100 0
+  minecraft:air` sigue pasando y `minecraft:nether_portal` no aparece: el ítem existe
+  como objeto simple, pero **no coloca** el bloque vanilla que representa.
+- **Stacked Blocks 26.09.15-26.3-fabric**: el análisis estático da `no compatible`
+  (registro `BuiltInRegistries.CREATIVE_MODE_TAB`, constructor de pestaña propia, etc.).
+  El sync no genera `.hmod` (`0 generated ... 1 failed`): el puente omite todos los
+  bloques por sonidos de 26.3 no mapeados (`SoundType` de cherry/bamboo/crimson/warped/
+  netherite/resin) y el generador rechaza el paquete porque tags, loot tables y recetas
+  referencian esos bloques omitidos; además el registro de pestaña propia caería en
+  `unsupportedRegistries`. El juego abre sin contenido y
+  `/give @s stackedblocks:stacked_stone_blocks 1` responde
+  `Unknown item`.
+
+Conclusión de la muestra: el alcance 0.1 se cumple de verdad con un mod de ítems y
+recetas simples (`Compressed Blocks`), mientras que los límites documentados explican
+los fallos reales: submódulo de Fabric API no expuesto (`Craft Infested Blocks`),
+comandos que requieren jugador real (`Simple Playtime Command`), `BlockItem` de un
+bloque vanilla tratado como ítem simple (`Unobtainable Blocks`) y bloques omitidos/
+pestaña propia (`Stacked Blocks`).
+
+### 25.4 Verificación y limpieza
+
+- Nuevo test `tools/test_mod_analysis.py`: `Mod analysis test passed.`
+- Suite Python completa (`test_bridge.py`, `test_real_api.py`, `test_item_use.py`,
+  `test_access_widener.py`, `test_content_generation.py`, `test_sync_content_mods.py`,
+  `test_omitted_references.py`, `test_registry_registration.py`,
+  `test_mod_analysis.py`): todo pasa.
+- `cargo test --offline` (45 tests), `cargo fmt -- --check` y
+  `cargo clippy --offline --all-targets -- -D warnings`: limpios.
+- Los directorios temporales de instancias/juegos/pruebas (jars de Modrinth, mundos,
+  copias temporales del launcher) se eliminaron al terminar; no se versionó ningún jar,
+  `.hmod`, build ni artefacto generado.

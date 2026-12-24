@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Tests for the static pre-install jar analyzer (no mod code is executed)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+from analyze_mod import AnalysisError, analyze_jar
+from build_real_api_mod import fabric_api_modules, minecraft_classpath
+from common import ROOT, classpath, run, tool
+
+SIMPLE_SOURCE = """\
+package dev.ferroloom.fixture.analysis;
+
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.Item;
+
+public final class SimpleAnalysisMod implements ModInitializer {
+    static {
+        try {
+            java.nio.file.Files.writeString(
+                    java.nio.file.Path.of("__MARKER__"), "mod code executed");
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void onInitialize() {
+        ResourceKey<Item> key = ResourceKey.create(
+                Registries.ITEM,
+                Identifier.fromNamespaceAndPath("ferroloom_analysis", "simple_item"));
+        Item item = new Item(new Item.Properties().setId(key));
+        Registry.register(BuiltInRegistries.ITEM, key, item);
+        ResourceKey<CreativeModeTab> tab = ResourceKey.create(
+                Registries.CREATIVE_MODE_TAB,
+                Identifier.withDefaultNamespace("ingredients"));
+        CreativeModeTabEvents.modifyOutputEvent(tab).register(output -> output.accept(item));
+    }
+}
+"""
+
+POTION_SOURCE = """\
+package dev.ferroloom.fixture.analysis;
+
+import net.fabricmc.api.ModInitializer;
+import net.minecraft.core.registries.BuiltInRegistries;
+
+public final class PotionAnalysisMod implements ModInitializer {
+    @Override
+    public void onInitialize() {
+        Object registry = BuiltInRegistries.POTION;
+        if (registry == null) {
+            throw new IllegalStateException();
+        }
+    }
+}
+"""
+
+
+def compile_jar(tmp: Path, sources: dict[str, str], metadata: dict, resources: dict[str, str] | None = None) -> Path:
+    src_dir = tmp / "src"
+    for relative, content in sources.items():
+        path = src_dir / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    classes = tmp / "classes"
+    classes.mkdir(parents=True, exist_ok=True)
+    cp = os.pathsep.join(
+        str(p)
+        for p in [*minecraft_classpath(), *fabric_api_modules(), *[Path(x) for x in classpath().split(os.pathsep) if x]]
+    )
+    run(
+        [
+            tool("javac"),
+            "-cp",
+            cp,
+            "-d",
+            str(classes),
+            *[str(p) for p in sorted(src_dir.rglob("*.java"))],
+        ]
+    )
+    (classes / "fabric.mod.json").write_text(json.dumps(metadata), encoding="utf-8")
+    for relative, content in (resources or {}).items():
+        path = classes / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    jar_path = tmp / "fixture.jar"
+    run([tool("jar"), "--create", "--file", str(jar_path), "-C", str(classes), "."])
+    return jar_path
+
+
+def main() -> None:
+    with tempfile.TemporaryDirectory(prefix="ferroloom-analysis-") as tmp_name:
+        tmp = Path(tmp_name)
+        marker = tmp / "must-not-exist.txt"
+        metadata = {
+            "schemaVersion": 1,
+            "id": "ferroloom_analysis",
+            "version": "1.0.0",
+            "name": "FerroLoom Analysis Fixture",
+            "environment": "client",
+            "entrypoints": {"main": ["dev.ferroloom.fixture.analysis.SimpleAnalysisMod"]},
+            "depends": {
+                "fabricloader": ">=0.20.1",
+                "minecraft": "~26.3",
+                "java": ">=21",
+                "fabric-api": "*",
+            },
+        }
+        resources = {
+            "assets/ferroloom_analysis/items/simple_item.json": json.dumps(
+                {"model": {"type": "minecraft:model", "model": "ferroloom_analysis:item/simple_item"}}
+            ),
+            "data/ferroloom_analysis/recipe/simple_item.json": json.dumps(
+                {
+                    "type": "minecraft:crafting_shapeless",
+                    "ingredients": ["minecraft:stone"],
+                    "result": {"id": "ferroloom_analysis:simple_item", "count": 1},
+                }
+            ),
+        }
+        simple_jar = compile_jar(
+            tmp / "simple",
+            {"dev/ferroloom/fixture/analysis/SimpleAnalysisMod.java": SIMPLE_SOURCE.replace("__MARKER__", str(marker))},
+            metadata,
+            resources,
+        )
+        analysis = analyze_jar(simple_jar)
+        assert analysis.verdict == "compatible", (analysis.blockers, analysis.partial, analysis.supported)
+        assert not marker.exists(), "analyzer executed mod code!"
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "analyze_mod.py"), str(simple_jar)],
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+        assert "Veredicto: compatible" in result.stdout, result.stdout
+        assert not marker.exists(), "CLI analyzer executed mod code!"
+
+        # Unsupported registry: definite blocker (no compatible, exit 2).
+        potion_metadata = dict(metadata)
+        potion_metadata["id"] = "ferroloom_analysis_potion"
+        potion_metadata["entrypoints"] = {
+            "main": ["dev.ferroloom.fixture.analysis.PotionAnalysisMod"]
+        }
+        potion_jar = compile_jar(
+            tmp / "potion",
+            {"dev/ferroloom/fixture/analysis/PotionAnalysisMod.java": POTION_SOURCE},
+            potion_metadata,
+        )
+        potion = analyze_jar(potion_jar)
+        assert potion.verdict == "no compatible", (potion.blockers, potion.partial)
+        assert any("BuiltInRegistries.POTION" in reason for reason in potion.blockers), potion.blockers
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools" / "analyze_mod.py"), str(potion_jar)],
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode == 2, (result.returncode, result.stdout, result.stderr)
+        assert "Veredicto: no compatible" in result.stdout, result.stdout
+
+        # Custom block subclass fixture: blocker.
+        unsupported = ROOT / "tests" / "fixtures" / "unsupported-block"
+        classes = tmp / "unsupported-classes"
+        classes.mkdir()
+        cp = os.pathsep.join(str(p) for p in [*minecraft_classpath(), *fabric_api_modules(), *[Path(x) for x in classpath().split(os.pathsep) if x]])
+        run(
+            [
+                tool("javac"),
+                "-cp",
+                cp,
+                "-d",
+                str(classes),
+                *[str(p) for p in sorted((unsupported / "src").rglob("*.java"))],
+            ]
+        )
+        shutil.copy2(unsupported / "fabric.mod.json", classes / "fabric.mod.json")
+        bad_jar = tmp / "unsupported.jar"
+        run([tool("jar"), "--create", "--file", str(bad_jar), "-C", str(classes), "."])
+        bad = analyze_jar(bad_jar)
+        assert bad.verdict == "no compatible", (bad.blockers, bad.partial)
+        assert any("clase de bloque propia" in reason for reason in bad.blockers), bad.blockers
+
+
+        # Required Fabric API submodule is not exposed by the bridge: blocker.
+        submodule_jar = tmp / "submodule.jar"
+        with zipfile.ZipFile(simple_jar) as source, zipfile.ZipFile(submodule_jar, "w") as target:
+            for item in source.infolist():
+                data = source.read(item.filename)
+                if item.filename == "fabric.mod.json":
+                    meta = json.loads(data)
+                    meta["depends"]["fabric-resource-loader-v0"] = "*"
+                    data = json.dumps(meta).encode()
+                target.writestr(item, data)
+        submodule = analyze_jar(submodule_jar)
+        assert submodule.verdict == "no compatible", (submodule.blockers, submodule.partial)
+        assert any("fabric-resource-loader-v0" in reason for reason in submodule.blockers), submodule.blockers
+
+        # Partial: a custom Item subclass cannot be verified statically.
+        partial_source = """\
+package dev.ferroloom.fixture.analysis;
+
+import net.minecraft.world.item.Item;
+
+public final class ExtraItem extends Item {
+    public ExtraItem(Item.Properties properties) {
+        super(properties);
+    }
+}
+"""
+        partial_jar = compile_jar(
+            tmp / "partial",
+            {
+                "dev/ferroloom/fixture/analysis/SimpleAnalysisMod.java": SIMPLE_SOURCE.replace(
+                    "__MARKER__", str(tmp / "partial-marker.txt")
+                ),
+                "dev/ferroloom/fixture/analysis/ExtraItem.java": partial_source,
+            },
+            metadata,
+            resources,
+        )
+        partial = analyze_jar(partial_jar)
+        assert partial.verdict == "parcial", (partial.blockers, partial.partial)
+        assert any("clase de ítem propia" in reason for reason in partial.partial), partial.partial
+
+        # Mixin declaration: blocker; missing main class: blocker; invalid jar: error.
+        mixin_jar = tmp / "mixin.jar"
+        with zipfile.ZipFile(simple_jar) as source, zipfile.ZipFile(mixin_jar, "w") as target:
+            for item in source.infolist():
+                data = source.read(item.filename)
+                if item.filename == "fabric.mod.json":
+                    meta = json.loads(data)
+                    meta["mixins"] = ["fixture.mixins.json"]
+                    data = json.dumps(meta).encode()
+                target.writestr(item, data)
+            target.writestr("fixture.mixins.json", json.dumps({"mixins": ["DummyMixin"]}))
+        mixed = analyze_jar(mixin_jar)
+        assert mixed.verdict == "no compatible", (mixed.blockers, mixed.partial)
+        assert any("Mixin" in reason for reason in mixed.blockers), mixed.blockers
+
+        broken = tmp / "broken.jar"
+        broken.write_bytes(b"not a zip")
+        try:
+            analyze_jar(broken)
+        except AnalysisError:
+            pass
+        else:
+            raise AssertionError("broken jar should raise AnalysisError")
+
+    print("Mod analysis test passed.")
+
+
+if __name__ == "__main__":
+    main()

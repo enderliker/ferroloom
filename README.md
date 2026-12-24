@@ -22,6 +22,9 @@ Este repositorio contiene el **primer hito**:
   <nombre>` (`/floom hello Ender` → `Hello, Ender!`) y saluda en el chat al entrar al
   mundo (`Welcome, <jugador>!`).
 - Scripts de descarga/compilación/pruebas/instalación en `tools/` y tests en Rust/Java.
+- Comando de análisis estático previo a la instalación:
+  `python3 tools/analyze_mod.py <jar>` (veredicto `compatible`/`parcial`/`no compatible`
+  con motivos, sin ejecutar código del mod).
 - Sincronización de contenido en un solo comando antes de abrir el juego:
   `python3 tools/sync_content_mods.py --instance-dir <game-dir>` genera, valida,
   instala en `horizon-mods/` y activa en `horizon-mods.txt` el contenido de los jars de
@@ -31,62 +34,95 @@ Este repositorio contiene el **primer hito**:
 Detalle de arquitectura, decisiones y verificaciones: [`PLAN.md`](PLAN.md) y
 [`docs/`](docs/).
 
-## Alcance y limitaciones actuales
+## Versión 0.1: alcance y límites
 
-- **Solo entrypoint `main`** (`net.fabricmc.api.ModInitializer`). Los entrypoints
-  `client`/`server` y Mixin no se ejecutan.
-- **Sin soporte general de clases de Minecraft, Fabric API real ni remapeo**: por
-  defecto un mod que referencie clases de Minecraft o de Fabric API no cargará. Como
-  prueba de viabilidad (Tarea 9, sección 15 de `PLAN.md`), el bridge puede cargar en
-  solo lectura el jar local de Minecraft 26.3 y un adaptador mínimo de
-  `CommandRegistrationCallback` si se define `FERROLOOM_GAME_CLASSPATH`; usa
-  `tools/build_real_api_mod.py` y `tools/test_real_api.py`, y el ejemplo
-  `examples/real-api-mod/`. La Tarea 10 (sección 16 de `PLAN.md`) añade Fabric API
-  0.170.0+26.3 real al classpath de juego y un experimento de contenido:
-  `tools/build_content_mod.py`, `tools/generate_content_mod.py` y
-  `tools/test_content_generation.py` generan un `.hmod` de contenido desde un mod
-  Fabric (`examples/content-mod/`, ítem `ferroloom_content:ruby` con modelo, textura,
-  nombre, receta y pestaña); la Tarea 12 (sección 18) añade bloques simples:
-  `ferroloom_content:ruby_ore` con BlockItem, blockstate, modelo, textura, nombre,
-  dureza 3.0, pico de piedra o mejor y loot table que suelta el rubí. La Tarea 13
-  (sección 19) añade `ferroloom_content:ruby_wand`: al hacer clic derecho, el hook
-  nativo `right_click_item` encola una petición al bridge y el Java real ejecuta
-  `Item.use` sobre un contexto mínimo de jugador/mundo; el mensaje capturado se entrega
-  solo al jugador que hizo clic. La Tarea 14 (sección 20) amplía ese contexto para que
-  el `Item.use` proponga acciones con APIs reales de Minecraft
-  (`Inventory.placeItemBackInInventory`/`add`, `Inventory.removeItem`,
-  `Level.setBlock`, `ItemCooldowns.addCooldown`): la varita da 1 rubí, coloca
-  `ferroloom_content:ruby_ore` en el bloque encima del jugador (solo si es aire) y
-  aplica un cooldown de 40 ticks. Horizon valida el lote completo y lo aplica en el
-  hilo del servidor con transacción; si algo no cuadra no aplica nada y avisa al
-  jugador. Las lecturas reales no modeladas (`level.getBlockState`,
-  `player.getInventory().getItem`, `isOnCooldown`, etc.) siguen fallando con
-  `UNSUPPORTED_CONTEXT` sin tumbar el bridge. La Tarea 15 (sección 22) añade en el
-  classloader del bridge los access wideners y class tweakers de acceso de Fabric API y
-  de los mods (leídos/aplicados con las clases de Fabric Loader, solo entradas de
-  acceso; sin Mixin ni modificar el jar de Minecraft en disco). Los `.hmod` generados
-  van a `build/generated-content/` y no se versionan. No es soporte completo: no hay
-  Mixin, ni comportamiento arbitrario, ni contexto real de jugador/mundo/servidor, y
-  las clases de bloque/estados no representables se avisan y se omiten.
-- **Sin servidor dedicado**: el primer hito es lado cliente; el servidor integrado de un
-  mundo es lo que dispara los hooks que vuelcan logs a `latest.log`.
-- **Sin sandbox de seguridad**: la JVM es un proceso local normal con acceso a ficheros
-  y red.
-- **Logs**: el mod nativo no puede escribir en `latest.log` hasta que existe un
-  `ServerHost` (apertura de mundo). Los logs se acumulan en un buffer acotado (1024
-  líneas / 256 KiB; se descartan los más antiguos y se avisa al vaciar) y se vuelcan en
-  `server_starting`, `server_started`, `server_tick` y `server_stopping`. Los errores
-  se escriben también a stderr inmediatamente. Si nunca se abre un mundo, no aparecen
-  en `latest.log`.
+La versión 0.1 de FerroLoom es un puente de contenido deliberadamente acotado para
+mods Fabric de Minecraft 26.3 dentro de Horizon (`c666da0`, Fabric Loader 0.20.1,
+Fabric API 0.170.0+26.3). El scope público de 0.1 es:
+
+### Incluido
+
+- **Ítems**: ítems simples registrados en `BuiltInRegistries.ITEM` con la clase base
+  `net.minecraft.world.item.Item` (sin subclase propia ni comportamiento Java
+  arbitrario), con `max_stack_size` y `rarity` observados. Se copian sus recursos
+  propios (`assets/<ns>/items`, modelos, texturas, `lang`) y su receta. Los
+  `BlockItem` de bloques sencillos del propio mod se generan junto al bloque. Los
+  eventos `CreativeModeTabEvents` se observan para validar referencias y los ítems
+  se colocan en una pestaña creativa propia del mod; no se editan pestañas vanilla.
+- **Bloques sencillos**: solo `net.minecraft.world.level.block.Block` directo, sin
+  subclase, sin block entity, sin propiedades de estado y con `BlockItem` normal del
+  mismo id. Se extraen dureza, resistencia a explosiones, herramienta requerida, luz,
+  fricción, color de mapa, sonido (mapeado a un bloque vanilla), reacción a pistones,
+  oclusión, reemplazabilidad, ignición por lava y ticks aleatorios. Los recursos
+  (`blockstates`, modelos, texturas, `lang`, loot table y tags) deben venir en el jar.
+- **Recetas**: recetas de data pack vanilla (`minecraft:*`, por ejemplo
+  `minecraft:crafting_shaped`/`shapeless`) en el namespace del mod. Se copian
+  `assets/<ns>/**` y `data/<ns>/**` de los namespaces propios, y tags de
+  `data/minecraft/tags/**` y `data/c/tags/**`. Se validan JSON y referencias a
+  contenido omitido antes de empaquetar; una referencia rota rechaza el paquete.
+- **Comandos**: callback `CommandRegistrationCallback` de Fabric API/Brigadier en el
+  entrypoint `main`, y la API propia `FerroLoomCommands` (`/floom ...`). Las raíces
+  registradas se anuncian a Horizon y se ejecutan desde el juego. El
+  `CommandSourceStack` del puente es mínimo: mensajes/argumentos funcionan, pero no
+  hay jugador, servidor ni mundo reales.
+- **Comportamiento `Item.use` limitado (experimental dentro de 0.1)**: para ítems
+  anunciados por el puente se ejecuta su `Item.use` Java real y se traducen solo las
+  acciones diferidas ya descritas en las secciones 19–20 (dar/quitar ítems, colocar un
+  bloque y cooldown) y los mensajes al jugador que hizo clic. Cualquier lectura real de
+  jugador/mundo no modelada devuelve `UNSUPPORTED_CONTEXT`; no hay otros hooks de
+  comportamiento.
+- **Sincronización y análisis previo**: `tools/sync_content_mods.py` genera, valida e
+  instala los `.hmod` de forma atómica conservando la versión anterior si un mod falla.
+  `python3 tools/analyze_mod.py <jar>` analiza un jar **sin ejecutar código del mod**
+  (solo lee metadatos, recursos y bytecode/constantes de clases) y devuelve
+  `compatible`, `parcial` o `no compatible` con motivos; `--json` emite el resultado
+  estructurado. Códigos de salida: 0 compatible, 1 parcial, 2 no compatible, 3 error de
+  lectura. `compatible` significa que todo lo inspeccionado está en el alcance 0.1 y no
+  se detectó nada no verificado: es un veredicto estático, no una garantía de que
+  `onInitialize` termine bien en tiempo de ejecución.
+
+### Límites claros (fuera de 0.1)
+
+- **Solo entrypoint `main`** (`net.fabricmc.api.ModInitializer`). No se ejecutan
+  `client`/`server`/`preLaunch`, entrypoints con language adapters (Kotlin, etc.) ni
+  Mod Menu/datagen. Un mod con `client`/`server` queda como `parcial` en el análisis;
+  sin `main` o con `preLaunch` no es compatible.
+- **Sin Mixin/MixinExtras y sin transformación general de clases**. Se aplican solo
+  access wideners/class tweakers de *acceso* (`accessible`/`extendable`/transitivos) de
+  Fabric API y de los mods usando Fabric Loader, sin modificar el jar de Minecraft en
+  disco. Directivas como `inject-interface`, `extend-enum` o `mixin` no se aplican y el
+  análisis las marca como bloqueo. Cualquier mod que dependa de Mixin no es compatible.
+- **Sin Fabric API genérica**: solo están modelados los eventos/APIs usados por el
+  puente (`CommandRegistrationCallback`, `CreativeModeTabEvents`, registro de
+  ítems/bloques, `FerroLoomCommands`). El puente satisface la dependencia del mod
+  `fabric-api`, pero **no** expone los submódulos de Fabric API como ids de mod
+  independientes: un `depends` de, por ejemplo, `fabric-resource-loader-v0` falla en la
+  resolución de Fabric Loader y el análisis lo marca como no compatible.
+- **Sin clases propias de ítem/bloque ni contenido no representable**: subclases de
+  `Item`/`Block`, bloques con estados o block entities, entidades, menús/pantallas,
+  pociones/efectos, fluidos, tipos/serializers de receta propios, pestañas creativas
+  registradas a mano, networking, generación de mundo/dimensiones y renderizado cliente
+  no se portan. El generador rechaza cualquier registro no representable o contenido
+  omitido en vez de instalar un paquete parcial. Las propiedades de `Item.Properties`
+  distintas de `max_stack_size`/`rarity`/descripción de bloque (comida, componentes,
+  durabilidad, herramientas, etc.) no se conservan.
+- **Recursos limitados a namespaces propios**: se ignoran `assets/minecraft/**` y
+  `data/minecraft/**` fuera de `tags/**`; los namespaces e ids deben cumplir
+  `[a-z0-9_]{1,64}`. Tampoco se cargan jars anidados ni librerías nativas.
+- **Comandos sin contexto real**: un comando que llame a
+  `CommandSourceStack.getPlayerOrException()`, `getServer()`, `getLevel()` u otra API
+  de jugador/mundo/servidor fallará al ejecutarse desde Horizon con un error de handler
+  (el juego y el bridge siguen vivos); el análisis lo marca como `parcial`. No hay
+  comandos de consola con esa fuente.
+- **Sin servidor dedicado ni sandbox de seguridad**: 0.1 es lado cliente sobre el
+  servidor integrado; la JVM del bridge es un proceso local normal con acceso a
+  ficheros y red. Los logs se acumulan en un buffer acotado (1024 líneas / 256 KiB) y
+  se vuelcan a `latest.log` cuando existe un `ServerHost` (apertura de mundo).
 - **Prueba headless**: el cliente headless con `--timeout-seconds` no cierra
   limpiamente (genera crash report y sale con código 1); la apertura del mundo y el
-  volcado de logs sí funcionan. El cierre ordenado real del juego no se ha observado en
-  una salida limpia, solo en tests Rust. Tras el timeout no queda ninguna JVM viva
-  (EOF en los pipes).
-- Los casos de Java/bridge ausentes y JVM que falla están cubiertos por tests Rust; si
-  la JVM ignora `shutdown`, se mata a los 5 s.
-- El `.hmod` solo contiene el mod nativo Rust: el runtime Java y los mods Fabric se
-  instalan aparte en el directorio de juego.
+  volcado de logs sí funcionan. El `.hmod` solo contiene el mod nativo Rust: el runtime
+  Java y los mods Fabric se instalan aparte en el directorio de juego. Los `.hmod` y
+  árboles generados van a `build/generated-content/` o a la instancia y no se versionan.
 
 ## Requisitos
 
@@ -142,6 +178,7 @@ python3 tools/test_item_use.py
 python3 tools/test_access_widener.py
 python3 tools/test_omitted_references.py
 python3 tools/test_registry_registration.py
+python3 tools/test_mod_analysis.py
 cargo test
 cargo fmt -- --check
 cargo clippy --all-targets -- -D warnings
@@ -168,6 +205,11 @@ Resultados esperados:
 - `tools/test_registry_registration.py`: `Registry kind registration test passed.`
   (registra ítems, bloque, poción y menú propios; comprueba el registro sin
   `Missing intrusive holder` y el rechazo claro de la poción/menú no representables).
+- `tools/test_mod_analysis.py`: `Mod analysis test passed.` (jars de prueba
+  `compatible`, `parcial` y `no compatible`; comprueba que el análisis y el CLI no
+  ejecutan código del mod mediante un inicializador estático que escribiría un
+  marcador, y cubre registros no representables, bloque custom, Mixin y dependencia de
+  submódulo de Fabric API).
 - `python3 tools/test_sync_content_mods.py`: prueba de la sincronización de contenido
   (requiere el jar local de Minecraft 26.3 y `cargo horizon-mod`).
 - `cargo test`: 45 tests pasan. Los tests de integración
@@ -333,7 +375,7 @@ Cargo.toml / Cargo.lock # mod nativo Rust mod-ferroloom
 src/                    # lib.rs, config.rs, ipc.rs, bridge.rs y tests Rust
 bridge/                 # bridge Java (protocolo NDJSON, launcher sin Knot/Mixin)
 examples/fabric-mod/    # mod Fabric de ejemplo (ferroloom-example)
-tools/                  # fetch_jvm_libs.py, build_*.py, test_bridge.py, install_dev.py
+tools/                  # fetch_jvm_libs.py, build_*.py, analyze_mod.py, test_bridge.py, install_dev.py
 tests/fixtures/         # fixtures Java usados por test_bridge.py (commands, events, ...)
 docs/                   # notas de verificación por tarea (task-1..task-4)
 runtime/, build/, target/, .horizon/, examples/fabric-mod/build/  # generados/ignorados
