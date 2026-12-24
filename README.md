@@ -268,6 +268,10 @@ verificación headless y estructura del repositorio: [`docs/development.md`](doc
 Arquitectura, decisiones y verificaciones detalladas: [`PLAN.md`](PLAN.md) y
 [`docs/`](docs/).
 
-FerroLoom se distribuye bajo **GPL-3.0-only**: ver [`LICENSE`](LICENSE). Las
-dependencias de terceros, sus licencias y la comprobación de compatibilidad están en
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) y [`LICENSES/`](LICENSES/).
+FerroLoom se distribuye bajo **GPL-3.0-only**: ver [`LICENSE`](LICENSE). Incluye el
+permiso adicional de la sección 7 de GNU GPLv3 para enlazar o combinar FerroLoom con
+Minecraft: Java Edition (al final de [`LICENSE`](LICENSE)); ese permiso no concede
+derechos sobre Minecraft y no obliga a incluir el código fuente de Minecraft en una
+forma no fuente de la combinación. Las dependencias de terceros, sus licencias y la
+comprobación de compatibilidad están en [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
+y [`LICENSES/`](LICENSES/).
