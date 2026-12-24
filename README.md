@@ -76,11 +76,6 @@ cd ferroloom
 ./tools/install_linux.sh
 ```
 
-> **Aviso:** la ruta con ventana de `tools/install_linux.sh` (el arranque final con
-> `horizon-launcher play --instance ...`) **todavía no está verificada**; queda
-> pendiente de que el autor la pruebe. Solo se ha probado la ruta `--headless` en un
-> clon limpio.
-
 El script:
 
 1. Comprueba las herramientas y la versión de Horizon, y prepara los recursos de
