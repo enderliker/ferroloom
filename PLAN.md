@@ -1,6 +1,6 @@
 # FerroLoom — plan de trabajo
 
-> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). **Tarea 8 completada**: eventos de entrada/salida de jugadores con protocolo v3, `playerSession`, API Java de eventos, saludo de `ferroloom-example` y verificación en juego (sección 14). **Tarea 9 completada (prueba de viabilidad)**: mod de ejemplo con APIs estándar de Fabric (`CommandRegistrationCallback`, Brigadier y `Component`, sin `dev.ferroloom.api`) ejecutando `/saludo` en el chat de Horizon mediante el jar local de Minecraft 26.3 en solo lectura + adaptadores mínimos; protocolo v4 (sección 15). **Tarea 10 completada (prueba de viabilidad de contenido)**: Fabric API 0.170.0+26.3 real en el classpath de juego, mod de ejemplo que registra un ítem y genera un `.hmod` de contenido con modelo, textura, nombre, receta y pestaña creativa; verificado en una instancia temporal (sección 16). **Tarea 11 completada**: comando único `tools/sync_content_mods.py` que genera, valida, instala y activa el contenido de `fabric-mods/` en `horizon-mods/`, sincroniza solo cambios y retira solo lo generado por FerroLoom; integrado en `run-test.sh` e instalado el mod del rubí en la instancia de prueba (sección 17). **Tarea 12 completada (bloques sencillos)**: el bridge observa `BuiltInRegistries.BLOCK`, el generador emite declaraciones `horizon/block/`, y `ferroloom_content:ruby_ore` (BlockItem, modelo, textura, nombre, dureza 3.0, pico de piedra o mejor y loot table que suelta el rubí) se verificó colocando, rompiendo y obteniendo el rubí en una instancia temporal (sección 18). **Tarea 13 completada (primer comportamiento desde Java)**: el hook nativo `right_click_item` encola peticiones al bridge (protocolo v5) y el Java real ejecuta `Item.use` de `ferroloom_content:ruby_wand` con un jugador/mundo falsos mínimos, entregando el mensaje solo al jugador que hizo clic; los accesos no soportados fallan con `UNSUPPORTED_CONTEXT` sin tumbar el bridge, verificado en instancia temporal (sección 19). Sigue sin integrarse Log Cleaner en el flujo normal de instalación ni existir soporte general para comportamiento/Mixin/renderizado.
+> Estado: **Primer hito aprobado (Tareas 1–5 completadas).** Log Cleaner aprobado como siguiente objetivo; auditoría de su código, prueba sandbox de seguridad y **Tarea 6 completada**: el supervisor fija `current_dir` de la JVM al `instance_dir` y Log Cleaner se verificó dentro del juego en una instancia temporal (secciones 10–12). **Tarea 7 completada**: comando Horizon → mod Java → chat con protocolo v2, API Java mínima, pruebas y `/floom hello Ender` verificado en una instancia temporal (sección 13). **Tarea 8 completada**: eventos de entrada/salida de jugadores con protocolo v3, `playerSession`, API Java de eventos, saludo de `ferroloom-example` y verificación en juego (sección 14). **Tarea 9 completada (prueba de viabilidad)**: mod de ejemplo con APIs estándar de Fabric (`CommandRegistrationCallback`, Brigadier y `Component`, sin `dev.ferroloom.api`) ejecutando `/saludo` en el chat de Horizon mediante el jar local de Minecraft 26.3 en solo lectura + adaptadores mínimos; protocolo v4 (sección 15). **Tarea 10 completada (prueba de viabilidad de contenido)**: Fabric API 0.170.0+26.3 real en el classpath de juego, mod de ejemplo que registra un ítem y genera un `.hmod` de contenido con modelo, textura, nombre, receta y pestaña creativa; verificado en una instancia temporal (sección 16). **Tarea 11 completada**: comando único `tools/sync_content_mods.py` que genera, valida, instala y activa el contenido de `fabric-mods/` en `horizon-mods/`, sincroniza solo cambios y retira solo lo generado por FerroLoom; integrado en `run-test.sh` e instalado el mod del rubí en la instancia de prueba (sección 17). **Tarea 12 completada (bloques sencillos)**: el bridge observa `BuiltInRegistries.BLOCK`, el generador emite declaraciones `horizon/block/`, y `ferroloom_content:ruby_ore` (BlockItem, modelo, textura, nombre, dureza 3.0, pico de piedra o mejor y loot table que suelta el rubí) se verificó colocando, rompiendo y obteniendo el rubí en una instancia temporal (sección 18). **Tarea 13 completada (primer comportamiento desde Java)**: el hook nativo `right_click_item` encola peticiones al bridge (protocolo v5) y el Java real ejecuta `Item.use` de `ferroloom_content:ruby_wand` con un jugador/mundo falsos mínimos, entregando el mensaje solo al jugador que hizo clic; los accesos no soportados fallan con `UNSUPPORTED_CONTEXT` sin tumbar el bridge, verificado en instancia temporal (sección 19). Sigue sin integrarse Log Cleaner en el flujo normal de instalación ni existir soporte general para comportamiento/Mixin/renderizado. **Cierre de carencias de la 0.1 (Tarea 19, sección 26)**: se expuso `fabric-resource-loader-v0` cargando assets/data representables, los `BlockItem` de bloques vanilla colocan su bloque, se mapean todos los sonidos de bloque vanilla de 26.3 y se soportan pestañas creativas propias; se volvieron a probar los 5 mods en instancias temporales y el analizador coincide con los resultados reales.
 
 ## 1. Objetivo
 
@@ -3467,3 +3467,147 @@ pestaña propia (`Stacked Blocks`).
 - Los directorios temporales de instancias/juegos/pruebas (jars de Modrinth, mundos,
   copias temporales del launcher) se eliminaron al terminar; no se versionó ningún jar,
   `.hmod`, build ni artefacto generado.
+
+## 26. Tarea 19: cierre de carencias de la 0.1 (resource-loader, BlockItem vanilla, sonidos y pestañas propias)
+
+Fecha: 2026-12-24. Se cerraron las tres carencias de la sección 25 en commits
+separados (`e2df771`, `05f7ee0`, `601b20e`, más el arreglo `b5d1f75` de versión de
+manifiesto), se actualizaron las pruebas y el analizador, y se volvieron a probar los
+5 mods de Modrinth en instancias temporales nuevas. No se cambió el pin de Horizon
+(`c666da0`), no se tocaron mundos ni instancias reales, no se modificó el jar de
+Minecraft en disco y no se versionaron jars, `.hmod` ni assets de terceros.
+
+### 26.1 `fabric-resource-loader-v0` como dependencia real
+
+- **Bridge**: `BridgeGameProvider` añade, cuando el adaptador de Fabric API está
+  activo, los mods incorporados `fabric-resource-loader-v0` (`3.3.31+4fc5413f5d`) y
+  `fabric-resource-loader-v1` (`3.1.4+67333dbc5d`), las versiones de los módulos
+  reales de Fabric API 0.170.0+26.3 que ya están en el classpath de juego. Un
+  `depends` de `fabric-resource-loader-v0` ya no falla con `MOD_RESOLUTION`.
+- **Parte representable implementada**: los assets y data del jar se cargan como
+  recursos del paquete de contenido generado (se siguen copiando todos los namespaces
+  propios y los tags permitidos), de modo que un mod solo de datos como Craft Infested
+  Blocks instala sus recetas/advancements en Horizon sin ejecutar Java. Lo que no se
+  puede representar —reload listeners de Java o resource packs incorporados con
+  lógica— no se ejecuta en Horizon; el analizador lo marca como `parcial` si el mod
+  referencia esas APIs de `net/fabricmc/fabric/api/resource/`.
+- **Analizador**: `TARGET_VERSIONS` incluye `fabric-resource-loader-v0`/`v1`; los
+  `depends` de esos ids se aceptan como soportados. Otros submódulos de Fabric API
+  siguen siendo bloqueo (`no compatible`).
+- **Pruebas**: nuevo fixture `tests/fixtures/resource-loader` (mod solo de datos con
+  `depends.fabric-resource-loader-v0`, una receta y un `lang`) y
+  `tools/test_resource_loader.py`: el bridge llega a `ready`, el content report incluye
+  su namespace, el `.hmod` contiene la receta y el lang, y el analizador da
+  `compatible`; un segundo jar que referencia `ResourceManagerHelper` se analiza como
+  `parcial`.
+
+### 26.2 `BlockItem` de bloques vanilla coloca su bloque
+
+- **Bridge/adaptador**: `ContentRegistration` guarda `block`; un `BlockItem` cuyo
+  bloque no pertenece a los namespaces del mod (por ejemplo `Blocks.NETHER_PORTAL` de
+  Unobtainable Blocks) se exporta como ítem con `block: "minecraft:<path>"` si su
+  clase es exactamente `net.minecraft.world.item.BlockItem`. Un `BlockItem` con
+  subclase propia se omite con warning en lugar de convertirse en un ítem simple.
+  `Bridge.writeContentReport` escribe el campo `block`.
+- **Generador**: `_item_declaration` emite `"block"` junto a `template`,
+  `max_stack_size` y `rarity`; Horizon ya admite ese campo en `horizon/item/*.json` y
+  lo usa para crear el `BlockItem` que coloca el bloque vanilla.
+- **Analizador**: las referencias a `net/minecraft/world/level/block/Blocks` dejan de
+  ser una salvedad `parcial` (son representables para `BlockItem` y
+  `ofFullCopy`); se siguen bloqueando las subclases propias de bloque.
+- **Pruebas**: nuevo fixture `tests/fixtures/vanilla-blockitem` y
+  `tools/test_vanilla_block_item.py`: el ítem
+  `ferroloom_vanilla_item:nether_portal` se genera como
+  `{"template":"minecraft:stick","rarity":"epic","block":"minecraft:nether_portal"}`
+  y el analizador lo da por `compatible`.
+
+### 26.3 Sonidos de bloque de 26.3 y pestañas creativas propias
+
+- **Sonidos**: `FabricCommandAdapter` mapea los 131 `SoundType` vanilla de Minecraft
+  26.3 a un bloque vanilla con ese sonido (mapa diferido, inicializado tras el
+  bootstrap porque tocar `SoundType` antes dispara `SoundEvents` sin bootstrap). Se
+  añadieron los sonidos que faltaban, entre ellos `CHERRY_WOOD` →
+  `minecraft:cherry_planks`, `BAMBOO_WOOD` → `minecraft:bamboo_planks`,
+  `NETHER_WOOD` → `minecraft:crimson_planks`, `NETHERITE_BLOCK` →
+  `minecraft:netherite_block`, `RESIN` → `minecraft:resin_block` y `RESIN_BRICKS` →
+  `minecraft:resin_bricks`. También se corrigió `METAL` (ahora `minecraft:gold_block`)
+  e `IRON` (`minecraft:iron_block`), y se busca por firma de eventos para `SoundType`
+  personalizados equivalentes; los dos `SoundType` sin bloque vanilla propio
+  (`TWISTING_VINES`, `DECORATED_POT_CRACKED`) se aproximan a `twisting_vines` y
+  `decorated_pot`.
+- **Pestañas creativas propias**: nuevo `CreativeTabRegistration` en el reporte
+  (`creativeTabs`). El adaptador lee las pestañas registradas por los mods en
+  `BuiltInRegistries.CREATIVE_MODE_TAB` (usando el mapa `byValue` del `MappedRegistry`
+  para obtener los valores aunque sus holders no estén enlazados antes de un freeze),
+  ejecuta `buildContents` con `ItemDisplayParameters` para capturar los ítems en orden,
+  y guarda título, icono y elementos. `CREATIVE_MODE_TAB` deja de estar en
+  `unsupportedRegistries`.
+- **Generador**: escribe `data/<ns>/horizon/creative_tab/<path>.json` para cada
+  pestaña propia, resuelve claves de traducción contra los `lang/en_us.json` copiados
+  (por ejemplo `itemGroup.stackedblocks` → `Stacked Blocks`) y no duplica la pestaña
+  por defecto si la pestaña propia ya cubre todo el contenido; si quedan ítems sin
+  cubrir genera la pestaña de respaldo. Las referencias a contenido omitido en una
+  pestaña propia se validan como cualquier otro JSON `horizon/creative_tab`.
+- **Analizador**: permite `BuiltInRegistries.CREATIVE_MODE_TAB`, las clases
+  `CreativeModeTab$Builder`/`DisplayItemsGenerator`/`Row`/`Type`/`TabVisibility` y
+  `FabricCreativeModeTab`; informa del soporte de pestaña propia registrada.
+- **Pruebas**: nuevo fixture `tests/fixtures/sounds-custom-tab` y
+  `tools/test_sounds_custom_tab.py`: seis bloques con los sonidos nuevos se mapean a
+  los bloques vanilla esperados y una pestaña registrada con
+  `FabricCreativeModeTab.builder()` conserva título traducido, icono y los seis ítems;
+  el analizador da `compatible`.
+
+### 26.4 Normalización de versión Fabric para Horizon
+
+Al probar Stacked Blocks, `cargo horizon-mod check` rechazó la versión Fabric
+`26.09.15-26.3-fabric` con `invalid leading zero in minor version number`. El
+generador normaliza ahora la parte numérica del núcleo a semver
+(`26.09.15-26.3-fabric` → `26.9.15-26.3-fabric`) en `horizon-mod.toml` sin cambiar la
+versión guardada en el estado de sincronización. `tools/test_sync_content_mods.py`
+cubre el caso.
+
+### 26.5 Pruebas automáticas
+
+- Suite Python completa, ejecutada de nuevo tras todos los cambios:
+  - `tools/test_bridge.py`: `All 8 bridge tests passed.`
+  - `tools/test_real_api.py`: `Real API command bridge test passed.`
+  - `tools/test_item_use.py`: `Java item-use bridge test passed.`
+  - `tools/test_access_widener.py`: `Access widener/class tweaker bridge test passed.`
+  - `tools/test_content_generation.py`: `Content generation test passed.`
+  - `tools/test_sync_content_mods.py`: `Content sync test passed.`
+  - `tools/test_omitted_references.py`: `Omitted reference validation test passed.`
+  - `tools/test_registry_registration.py`: `Registry kind registration test passed.`
+  - `tools/test_mod_analysis.py`: `Mod analysis test passed.`
+  - `tools/test_resource_loader.py`: `Resource loader bridge test passed.`
+  - `tools/test_vanilla_block_item.py`: `Vanilla BlockItem generation test passed.`
+  - `tools/test_sounds_custom_tab.py`: `Block sounds and custom creative tab test passed.`
+- `cargo test --offline`: 45 tests pasan; `cargo fmt -- --check` y
+  `cargo clippy --offline --all-targets -- -D warnings` limpios. No hubo cambios en
+  Rust ni se regeneró el `.hmod` nativo.
+
+### 26.6 Reejecución temporal de los 5 mods y coincidencia con el analizador
+
+Se preparó cada mod en una instancia temporal aislada nueva bajo
+`/tmp/ferroloom/ferroloom-t19/runs/<mod>` con una copia temporal de la versión nativa
+`native-c666da0-4cf798318358` (protocolo 5), runtime del bridge recién compilado,
+`sync_content_mods.py`, `HORIZON_COMMAND_SCRIPT`/`HORIZON_COMMAND_OUTPUT`, mundo nuevo
+con `--seed 1 --radius 2` y `--resources` en solo lectura de
+`ferroloom-test/resources`; no se tocaron `ferroloom-test`, sus mundos ni sus
+instancias. Los cinco terminaron con exit 0 y sin procesos Java huérfanos.
+
+| Mod | Analizador tras los cambios | Resultado real en instancia temporal |
+|---|---|---|
+| Compressed Blocks 1.0.3 | `compatible` | **Funciona**: `.hmod` con 12 ítems y 75 ficheros; `/give`, `/execute if items`, `/recipe give` y `/clear` pasan. |
+| Craft Infested Blocks 1.0.0 | `compatible` | **Funciona**: ya no falla `MOD_RESOLUTION`; `.hmod` con 14 ficheros de datos (7 recetas y 7 advancements); `/recipe give @s craft_infested_blocks:infested_stone` y `...:infested_deepslate` responden `Unlocked 1 recipe(s)`. |
+| Simple Playtime Command 1.1.0+mc26.3 | `parcial` | **Comando registrado, ejecución falla por contexto sin jugador**: el bridge descubre el mod, ejecuta `main`, registra `playtime` y llega a `ready`; `/playtime` devuelve resultado de comando y el chat muestra `[FerroLoom] Error en el mod Java (HANDLER_FAILED): ... A player is required to run this command here`. Coincide con el motivo `getPlayerOrException` del analizador. |
+| Unobtainable Blocks 1.4.0+mc26.3 | `compatible` | **Funciona**: `.hmod` con 7 ítems (declaración `nether_portal` con `"block":"minecraft:nether_portal"`) y 27 ficheros; `/item replace ... unobtainableblocks:nether_portal` y `use_block` sobre piedra colocan `minecraft:nether_portal` (`/execute if block 0 100 0 minecraft:nether_portal` → `Test passed`). |
+| Stacked Blocks 26.09.15-26.3-fabric | `parcial` | **Contenido instalado y funcional**: el sync instala `stackedblocks.hmod` con 56 bloques, 714 ficheros y la pestaña propia `stackedblocks:stackedblocks_itemgroup` (título `Stacked Blocks`, icono `stackedblocks:stacked_melons`, 56 ítems); los sonidos nuevos se generan con `cherry_planks`, `bamboo_planks`, `crimson_planks`, `netherite_block`, `resin_block` y `resin_bricks`; `/item replace ... stackedblocks:stacked_cherry_planks` + `use_block` coloca el bloque, `/give`, `/recipe give` y `/clear` de `stacked_stone_blocks` pasan. El veredicto `parcial` corresponde a las dos entradas `data/minecraft/recipe/lead.json` y `data/minecraft/advancement/recipes/lead.json` que el generador no copia por pertenecer al namespace `minecraft` fuera de tags (en esta muestra son idénticas a las de vanilla); Horizon rechaza ficheros de mod en `minecraft` fuera de sus destinos permitidos. |
+
+Conclusión: el analizador coincide con la realidad observada. Los tres mods con
+veredicto `compatible` funcionan de extremo a extremo en el alcance 0.1; Simple
+Playtime Command queda `parcial` y falla exactamente por el contexto de jugador no
+modelado; Stacked Blocks queda `parcial` por una limitación de recursos que el
+analizador declara (namespace `minecraft` no copiado) mientras todo su contenido
+representable (bloques, ítems, recetas propias, sonidos y pestaña creativa propia)
+funciona en el juego. Los directorios temporales de esta verificación se limpiaron al
+terminar.

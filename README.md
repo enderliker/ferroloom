@@ -17,7 +17,9 @@ Este repositorio contiene el **primer hito**:
   propone (dar/quitar ítems, colocar bloques, cooldown) en el hilo del servidor.
   El bridge aplica los access wideners/class tweakers de acceso de Fabric API y de los
   mods con las APIs de Fabric Loader, sin Mixin (Tareas 13–15, secciones 19–22 de
-  `PLAN.md`).
+  `PLAN.md`). Expone además `fabric-resource-loader-v0`/`v1` como mods incorporados
+  para que los assets/data de los mods se carguen desde el paquete de contenido
+  generado.
 - Mod Fabric de ejemplo (`examples/fabric-mod/`) que registra el comando `/floom hello
   <nombre>` (`/floom hello Ender` → `Hello, Ender!`) y saluda en el chat al entrar al
   mundo (`Welcome, <jugador>!`).
@@ -46,15 +48,19 @@ Fabric API 0.170.0+26.3). El scope público de 0.1 es:
   `net.minecraft.world.item.Item` (sin subclase propia ni comportamiento Java
   arbitrario), con `max_stack_size` y `rarity` observados. Se copian sus recursos
   propios (`assets/<ns>/items`, modelos, texturas, `lang`) y su receta. Los
-  `BlockItem` de bloques sencillos del propio mod se generan junto al bloque. Los
-  eventos `CreativeModeTabEvents` se observan para validar referencias y los ítems
-  se colocan en una pestaña creativa propia del mod; no se editan pestañas vanilla.
+  `BlockItem` de bloques sencillos del propio mod se generan junto al bloque; los
+  `BlockItem` sin subclase de bloques vanilla se declaran con su bloque (`block`) y lo
+  colocan. Los eventos `CreativeModeTabEvents` se observan para validar referencias y
+  los ítems se colocan en una pestaña creativa propia del mod; las pestañas creativas
+  propias registradas en `BuiltInRegistries.CREATIVE_MODE_TAB` se capturan con título,
+  icono y elementos. No se editan pestañas vanilla.
 - **Bloques sencillos**: solo `net.minecraft.world.level.block.Block` directo, sin
   subclase, sin block entity, sin propiedades de estado y con `BlockItem` normal del
   mismo id. Se extraen dureza, resistencia a explosiones, herramienta requerida, luz,
-  fricción, color de mapa, sonido (mapeado a un bloque vanilla), reacción a pistones,
-  oclusión, reemplazabilidad, ignición por lava y ticks aleatorios. Los recursos
-  (`blockstates`, modelos, texturas, `lang`, loot table y tags) deben venir en el jar.
+  fricción, color de mapa, sonido (todos los `SoundType` vanilla de 26.3 mapeados a un
+  bloque vanilla), reacción a pistones, oclusión, reemplazabilidad, ignición por lava y
+  ticks aleatorios. Los recursos (`blockstates`, modelos, texturas, `lang`, loot table
+  y tags) deben venir en el jar.
 - **Recetas**: recetas de data pack vanilla (`minecraft:*`, por ejemplo
   `minecraft:crafting_shaped`/`shapeless`) en el namespace del mod. Se copian
   `assets/<ns>/**` y `data/<ns>/**` de los namespaces propios, y tags de
@@ -72,7 +78,9 @@ Fabric API 0.170.0+26.3). El scope público de 0.1 es:
   jugador/mundo no modelada devuelve `UNSUPPORTED_CONTEXT`; no hay otros hooks de
   comportamiento.
 - **Sincronización y análisis previo**: `tools/sync_content_mods.py` genera, valida e
-  instala los `.hmod` de forma atómica conservando la versión anterior si un mod falla.
+  instala los `.hmod` de forma atómica conservando la versión anterior si un mod falla;
+  normaliza la versión del manifiesto Horizon a semver (por ejemplo
+  `26.09.15-26.3-fabric` → `26.9.15-26.3-fabric`).
   `python3 tools/analyze_mod.py <jar>` analiza un jar **sin ejecutar código del mod**
   (solo lee metadatos, recursos y bytecode/constantes de clases) y devuelve
   `compatible`, `parcial` o `no compatible` con motivos; `--json` emite el resultado
@@ -92,23 +100,29 @@ Fabric API 0.170.0+26.3). El scope público de 0.1 es:
   Fabric API y de los mods usando Fabric Loader, sin modificar el jar de Minecraft en
   disco. Directivas como `inject-interface`, `extend-enum` o `mixin` no se aplican y el
   análisis las marca como bloqueo. Cualquier mod que dependa de Mixin no es compatible.
-- **Sin Fabric API genérica**: solo están modelados los eventos/APIs usados por el
-  puente (`CommandRegistrationCallback`, `CreativeModeTabEvents`, registro de
-  ítems/bloques, `FerroLoomCommands`). El puente satisface la dependencia del mod
-  `fabric-api`, pero **no** expone los submódulos de Fabric API como ids de mod
-  independientes: un `depends` de, por ejemplo, `fabric-resource-loader-v0` falla en la
-  resolución de Fabric Loader y el análisis lo marca como no compatible.
+- **Fabric API parcial**: están modelados los eventos/APIs usados por el puente
+  (`CommandRegistrationCallback`, `CreativeModeTabEvents`, registro de
+  ítems/bloques/pestañas propias, `FerroLoomCommands`). El puente satisface
+  `fabric-api` y expone `fabric-resource-loader-v0`/`v1` como ids incorporados: lo
+  representable de resource loader es cargar los assets/data del jar como recursos del
+  paquete Horizon. Los reload listeners y resource packs Java de esa API no se ejecutan
+  fuera de Minecraft (el análisis lo marca como `parcial`). El resto de submódulos de
+  Fabric API no se exponen: un `depends` de, por ejemplo,
+  `fabric-networking-api-v1` falla en la resolución y el análisis lo marca como
+  `no compatible`.
 - **Sin clases propias de ítem/bloque ni contenido no representable**: subclases de
-  `Item`/`Block`, bloques con estados o block entities, entidades, menús/pantallas,
-  pociones/efectos, fluidos, tipos/serializers de receta propios, pestañas creativas
-  registradas a mano, networking, generación de mundo/dimensiones y renderizado cliente
-  no se portan. El generador rechaza cualquier registro no representable o contenido
-  omitido en vez de instalar un paquete parcial. Las propiedades de `Item.Properties`
-  distintas de `max_stack_size`/`rarity`/descripción de bloque (comida, componentes,
-  durabilidad, herramientas, etc.) no se conservan.
+  `Item`/`Block`, `BlockItem` con subclase propia, bloques con estados o block entities,
+  entidades, menús/pantallas, pociones/efectos, fluidos, tipos/serializers de receta
+  propios, networking, generación de mundo/dimensiones y renderizado cliente no se
+  portan. Las pestañas creativas propias sí se representan como pestañas generadas con
+  título, icono y elementos. El generador rechaza cualquier registro no representable o
+  contenido omitido en vez de instalar un paquete parcial. Las propiedades de
+  `Item.Properties` distintas de `max_stack_size`/`rarity`/descripción de bloque
+  (comida, componentes, durabilidad, herramientas, etc.) no se conservan.
 - **Recursos limitados a namespaces propios**: se ignoran `assets/minecraft/**` y
-  `data/minecraft/**` fuera de `tags/**`; los namespaces e ids deben cumplir
-  `[a-z0-9_]{1,64}`. Tampoco se cargan jars anidados ni librerías nativas.
+  `data/minecraft/**` fuera de `tags/**` (Horizon rechaza ficheros de mod en el
+  namespace `minecraft` fuera de los destinos permitidos); los namespaces e ids deben
+  cumplir `[a-z0-9_]{1,64}`. Tampoco se cargan jars anidados ni librerías nativas.
 - **Comandos sin contexto real**: un comando que llame a
   `CommandSourceStack.getPlayerOrException()`, `getServer()`, `getLevel()` u otra API
   de jugador/mundo/servidor fallará al ejecutarse desde Horizon con un error de handler
@@ -179,6 +193,9 @@ python3 tools/test_access_widener.py
 python3 tools/test_omitted_references.py
 python3 tools/test_registry_registration.py
 python3 tools/test_mod_analysis.py
+python3 tools/test_resource_loader.py
+python3 tools/test_vanilla_block_item.py
+python3 tools/test_sounds_custom_tab.py
 cargo test
 cargo fmt -- --check
 cargo clippy --all-targets -- -D warnings
@@ -208,10 +225,22 @@ Resultados esperados:
 - `tools/test_mod_analysis.py`: `Mod analysis test passed.` (jars de prueba
   `compatible`, `parcial` y `no compatible`; comprueba que el análisis y el CLI no
   ejecutan código del mod mediante un inicializador estático que escribiría un
-  marcador, y cubre registros no representables, bloque custom, Mixin y dependencia de
-  submódulo de Fabric API).
-- `python3 tools/test_sync_content_mods.py`: prueba de la sincronización de contenido
-  (requiere el jar local de Minecraft 26.3 y `cargo horizon-mod`).
+  marcador, y cubre registros no representables, bloque custom, Mixin, dependencia
+  expuesta de `fabric-resource-loader-v0` y bloqueo de otros submódulos de Fabric API).
+- `tools/test_resource_loader.py`: `Resource loader bridge test passed.` (un mod solo
+  de datos que depende de `fabric-resource-loader-v0` resuelve en Loader, se analiza
+  como `compatible` y genera un `.hmod` con sus assets/data; el uso de APIs de reload
+  listener se analiza como `parcial`).
+- `tools/test_vanilla_block_item.py`: `Vanilla BlockItem generation test passed.` (un
+  `BlockItem` de `minecraft:nether_portal` se declara con `"block"` y rareza; el
+  analizador lo da por `compatible`).
+- `tools/test_sounds_custom_tab.py`: `Block sounds and custom creative tab test
+  passed.` (bloques con sonidos de cherry/bamboo/nether wood/netherite/resin se mapean
+  a bloques vanilla correctos y una pestaña registrada en
+  `BuiltInRegistries.CREATIVE_MODE_TAB` conserva título traducido, icono y elementos).
+- `python3 tools/test_sync_content_mods.py`: `Content sync test passed.` (prueba de la
+  sincronización de contenido y de la normalización de versiones Fabric para el
+  manifiesto; requiere el jar local de Minecraft 26.3 y `cargo horizon-mod`).
 - `cargo test`: 45 tests pasan. Los tests de integración
   `full_flow_with_example_mod_logs_and_shuts_down_cleanly`,
   `full_flow_command_round_trip_with_example_mod` y
