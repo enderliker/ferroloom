@@ -199,7 +199,9 @@ Los workflows están en `.github/workflows/`:
 
 - **`ci.yml`** se ejecuta en cada push y pull request, con `contents: read`, en
   `ubuntu-24.04` (runner alojado por GitHub) y acciones fijadas por SHA. Configura
-  JDK 25, Python 3.12 y Rust 1.99.1, instala `cargo-horizon-mod` del commit
+  JDK 25, Python 3.12 y Rust 1.99.1 (con `rustfmt`, `clippy` y el target
+  `wasm32-unknown-unknown` que necesita `cargo check --target wasm32-unknown-unknown`),
+  instala `cargo-horizon-mod` del commit
   `c666da0ce8ba97d5542e9d321d40f9df10455e29`, prepara el SDK fijado con
   `cargo horizon-mod check`, descarga los jars Java fijados por SHA-256 y ejecuta
   `cargo fmt -- --check`, `cargo clippy --locked --all-targets -- -D warnings`,

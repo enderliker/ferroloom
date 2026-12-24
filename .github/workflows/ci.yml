@@ -32,6 +32,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # rama 1.99.1 fijada por commit
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
 
       - name: Instalar cargo-horizon-mod del pin c666da0
         run: >-

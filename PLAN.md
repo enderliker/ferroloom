@@ -3700,7 +3700,9 @@ las pruebas Python de CI.
   self-hosted), permisos `contents: read` y acciones fijadas por SHA
   (`actions/checkout`, `actions/setup-java`, `actions/setup-python` y
   `dtolnay/rust-toolchain` para Rust 1.99.1).
-- Configura JDK 25 (Temurin), Python 3.12 y Rust 1.99.1; instala
+- Configura JDK 25 (Temurin), Python 3.12 y Rust 1.99.1 con `rustfmt`, `clippy` y el
+  target `wasm32-unknown-unknown` (necesario porque `cargo horizon-mod check` también
+  ejecuta `cargo check --target wasm32-unknown-unknown`); instala
   `cargo-horizon-mod` del commit `c666da0ce8ba97d5542e9d321d40f9df10455e29`; prepara el
   SDK fijado con `cargo horizon-mod check`; descarga los jars Java fijados por SHA-256
   y compila bridge y mod de ejemplo; ejecuta `cargo fmt -- --check`,
@@ -3724,7 +3726,8 @@ de Minecraft 26.3: `test_access_widener.py`, `test_content_generation.py`,
 ### 28.3 Workflow `release.yml` (solo etiquetas `v*`)
 
 - Disparador exclusivo `push` de etiquetas `v*`; permisos `contents: write` (mínimo
-  necesario para crear el borrador) y las mismas acciones fijadas por SHA.
+  necesario para crear el borrador), las mismas acciones fijadas por SHA y Rust
+  1.99.1 con el target `wasm32-unknown-unknown`.
 - Construye `target/horizon-mod/ferroloom.hmod` con `cargo horizon-mod check/build`
   (sin Minecraft), `build/bridge/ferroloom-bridge.jar` y
   `examples/fabric-mod/build/ferroloom-example.jar`, y valida el `.hmod`.
@@ -3746,3 +3749,12 @@ copia limpia temporal (solo ficheros versionados + `.horizon/sdk`) se ejecutaron
 de 75 371 bytes), y se simuló el empaquetado `dist/` con artefactos, licencias,
 `SHA256SUMS` y tarball. La sintaxis YAML de ambos workflows se validó localmente. Los
 workflows no se ejecutaron en GitHub Actions desde este entorno.
+
+Corrección posterior tras el primer fallo real de CI (`51663130624`): `cargo
+horizon-mod check` también ejecuta `cargo check --target wasm32-unknown-unknown`, y
+el job solo había instalado `rustfmt` y `clippy` para Rust 1.99.1. Se reprodujo el
+error `can't find crate for core` / `the wasm32-unknown-unknown target may not be
+installed` en una copia limpia con `cargo +1.99.1 check --target
+wasm32-unknown-unknown`; se añadió `targets: wasm32-unknown-unknown` al paso de Rust
+en ambos workflows y se verificó `RUSTUP_TOOLCHAIN=1.99.1 cargo horizon-mod check` en
+la copia limpia tras instalar ese target.
