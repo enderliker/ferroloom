@@ -14,8 +14,10 @@ Este repositorio contiene el **primer hito**:
   por `shutdown`/EOF; API Java mínima `dev.ferroloom.api` para comandos y eventos de
   entrada/salida de jugadores. También ejecuta el `Item.use` real de ítems Fabric con
   un clic derecho interceptado por el mod nativo y aplica las acciones diferidas que
-  propone (dar/quitar ítems, colocar bloques, cooldown) en el hilo del servidor
-  (Tareas 13 y 14, secciones 19 y 20 de `PLAN.md`).
+  propone (dar/quitar ítems, colocar bloques, cooldown) en el hilo del servidor.
+  El bridge aplica los access wideners/class tweakers de acceso de Fabric API y de los
+  mods con las APIs de Fabric Loader, sin Mixin (Tareas 13–15, secciones 19–22 de
+  `PLAN.md`).
 - Mod Fabric de ejemplo (`examples/fabric-mod/`) que registra el comando `/floom hello
   <nombre>` (`/floom hello Ender` → `Hello, Ender!`) y saluda en el chat al entrar al
   mundo (`Welcome, <jugador>!`).
@@ -59,10 +61,13 @@ Detalle de arquitectura, decisiones y verificaciones: [`PLAN.md`](PLAN.md) y
   hilo del servidor con transacción; si algo no cuadra no aplica nada y avisa al
   jugador. Las lecturas reales no modeladas (`level.getBlockState`,
   `player.getInventory().getItem`, `isOnCooldown`, etc.) siguen fallando con
-  `UNSUPPORTED_CONTEXT` sin tumbar el bridge. Los `.hmod` generados van a
-  `build/generated-content/` y no se versionan. No es soporte completo: no hay Mixin,
-  ni comportamiento arbitrario, ni contexto real de jugador/mundo/servidor, y las
-  clases de bloque/estados no representables se avisan y se omiten.
+  `UNSUPPORTED_CONTEXT` sin tumbar el bridge. La Tarea 15 (sección 22) añade en el
+  classloader del bridge los access wideners y class tweakers de acceso de Fabric API y
+  de los mods (leídos/aplicados con las clases de Fabric Loader, solo entradas de
+  acceso; sin Mixin ni modificar el jar de Minecraft en disco). Los `.hmod` generados
+  van a `build/generated-content/` y no se versionan. No es soporte completo: no hay
+  Mixin, ni comportamiento arbitrario, ni contexto real de jugador/mundo/servidor, y
+  las clases de bloque/estados no representables se avisan y se omiten.
 - **Sin servidor dedicado**: el primer hito es lado cliente; el servidor integrado de un
   mundo es lo que dispara los hooks que vuelcan logs a `latest.log`.
 - **Sin sandbox de seguridad**: la JVM es un proceso local normal con acceso a ficheros
@@ -134,6 +139,7 @@ python3 tools/build_example_mod.py
 # 4. Pruebas automáticas.
 python3 tools/test_bridge.py
 python3 tools/test_item_use.py
+python3 tools/test_access_widener.py
 cargo test
 cargo fmt -- --check
 cargo clippy --all-targets -- -D warnings
@@ -150,6 +156,10 @@ Resultados esperados:
   de Minecraft 26.3; ejecuta `Item.use` real, los ítems sin override no se anuncian y
   un acceso no soportado devuelve `UNSUPPORTED_CONTEXT` sin tumbar el bridge; también
   comprueba las acciones `give_item`/`remove_item`/`place_block`/`cooldown`).
+- `tools/test_access_widener.py`: `Access widener/class tweaker bridge test passed.`
+  (mod propio con `accessWidener` sobre un campo privado y uso de un constructor/clase
+  ampliados por el class tweaker de Fabric API; requiere el jar local de Minecraft
+  26.3; no modifica el jar en disco).
 - `python3 tools/test_sync_content_mods.py`: prueba de la sincronización de contenido
   (requiere el jar local de Minecraft 26.3 y `cargo horizon-mod`).
 - `cargo test`: 45 tests pasan. Los tests de integración

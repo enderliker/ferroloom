@@ -2921,4 +2921,127 @@ Conclusión: las tres pruebas confirman que el siguiente cuello de botella real 
 mods Fabric de contenido no es el registro básico de ítems (ya cubierto por la Tarea 10
 y siguientes), sino la **fidelidad del runtime Fabric** (access wideners/classtweakers,
 Mixins) y la **representación de bloques/entidades/eventos con lógica Java** en el
-`.hmod`.
+`.hmod`. El punto 1 (access wideners/class tweakers de acceso) se implementó en la
+sección 22.
+
+## 22. Tarea 15: access wideners y class tweakers de acceso en el classloader del bridge
+
+Fecha: 2026-12-23. Objetivo: implementar **solo** access wideners y class tweakers de
+acceso (los de Fabric API y los de los mods) en el classloader del bridge, usando lo que
+ya ofrece Fabric Loader, sin Mixin y sin modificar el jar de Minecraft en disco. Se
+amplió con un mod de prueba propio que usa un access widener y se volvieron a ejecutar
+los 3 mods reales de la sección 21 en instancias temporales.
+
+### 22.1 Implementación
+
+- **`AccessTweakers` (nuevo, `bridge/src/main/java/dev/ferroloom/bridge/AccessTweakers.java`)**:
+  - Lee los `classTweaker`/`accessWidener` declarados por los mods descubiertos con
+    `loader.getAllMods()` y `LoaderModMetadata.getClassTweaker()` (la misma ruta
+    `ModContainer.findPath`) y los de los módulos de Fabric API. Para Fabric API,
+    localiza el jar envoltorio `fabric-api` en el classpath del bridge (o, como
+    fallback, los jars de módulos `fabric-*` del `FERROLOOM_GAME_CLASSPATH`), lee sus
+    `fabric.mod.json` y sus `META-INF/jars/*.jar` anidados, y extrae el `accessWidener`
+    de cada módulo.
+  - Usa el parser/lector de Fabric Loader (`ClassTweakerReader`, `ClassTweaker`,
+    `ClassTweakerVisitor`, `AccessWidenerVisitor` del jar fijado `fabric-loader-0.20.1`)
+    y carga el resultado en `FabricLoaderImpl.INSTANCE.getClassTweaker()`. El visitor
+    solo reenvía `visitHeader` y `visitAccessWidener`: se aplican entradas de acceso
+    (`accessible`/`extendable`/`transitive-*`), y se ignoran deliberadamente
+    `inject-interface`, extensiones de enum y Mixin (fuera de alcance de este corte).
+  - En la ejecución de prueba se cargaron **34 ficheros de class tweaker de módulos de
+    Fabric API** con **277 clases objetivo**; con el fixture propio se cargaron 35
+    ficheros. El estado se registra en el log como
+    `Access class tweakers loaded: N file(s), M target class(es)`.
+- **`Bridge` / `GameClassLoader`**:
+  - El orden de arranque cambió para no cargar clases de Minecraft antes de tener los
+    tweakers: se crea el `GameClassLoader` (sin cargar clases), se ejecuta Fabric
+    Loader (`load`/`freeze`), se cargan los class tweakers, y solo entonces se instancia
+    y se hace `bootstrap()` del adaptador de Fabric API y se ejecutan los entrypoints.
+  - El `GameClassLoader` propio sustituye al `URLClassLoader` directo: al definir una
+    clase del classpath de juego lee sus bytes y llama a
+    `FabricTransformer.transform(false, envType, name, bytes)` de Fabric Loader.
+    `BridgeGameProvider.getBuiltinTransforms` declara `CLASS_TWEAKS`; el transformador
+    aplica `ClassTweaker.createClassVisitor` en memoria antes de `defineClass`. No se
+    toca ningún jar en disco: el jar `minecraft-26.3-client.jar` queda intacto y solo se lee.
+  - Como ahora el adaptador se carga después de `freeze()`, `BridgeGameProvider` sigue
+    recibiendo el flag de Fabric API adapter para registrar el mod incorporado
+    `fabric-api` con la misma semántica que antes.
+- **Prueba propia**: nuevo fixture `tests/fixtures/access-widener` (`ferroloom-awtest`)
+  y script `tools/test_access_widener.py`. El fixture declara
+  `"accessWidener": "ferroloom.accesswidener"` y su fichero
+  (`accessWidener v2 official`) ensancha el campo privado
+  `CreativeModeTabs.PAINTING_COMPARATOR`; además accede directamente a
+  `CreativeModeTabs.FOOD_AND_DRINKS` y construye `new MenuType<>(...)`, que dependen
+  del class tweaker de `fabric-menu-api-v1`/`fabric-creative-tab-api-v1` de Fabric API
+  (`MenuType$MenuSupplier` y constructor package-private/privado). El script compila el
+  fixture contra stubs temporales en el directorio temporal para poder emitir los
+  accesos directos sin modificar el jar de Minecraft, y verifica el marcador
+  `FERROLOOM_ACCESS_WIDENER_OK minecraft:food_and_drinks` y el `entrypoint_ok`.
+
+### 22.2 Pruebas automáticas
+
+- `python3 tools/test_access_widener.py`: pasa
+  (`Access widener/class tweaker bridge test passed.`), con
+  `Access class tweakers loaded: 35 file(s), 277 target class(es)`.
+- `python3 tools/test_bridge.py` (8 tests), `python3 tools/test_real_api.py`,
+  `python3 tools/test_item_use.py`, `python3 tools/test_content_generation.py` y
+  `python3 tools/test_sync_content_mods.py`: pasan sin regresiones.
+- `cargo test --offline`: 45 tests pasan; `cargo fmt -- --check` y
+  `cargo clippy --offline --all-targets -- -D warnings`: limpios.
+
+### 22.3 Nueva ejecución temporal de los 3 mods reales
+
+Se repitió `tools/sync_content_mods.py --instance-dir <temp>` con el cwd dentro de una
+instancia temporal por mod, con los mismos jars y SHA-256 de la sección 21. Ninguno se
+instaló en `ferroloom-test` y no se abrió ventana. Todos superaron ahora el
+`IllegalAccessError` inicial y el log registró
+`Access class tweakers loaded: 34 file(s), 277 target class(es)`.
+
+- **Adventurer's CookBook 0.1.9**: pasa `ModItems`, `ModBlocks`, `ModBlockEntities`
+  (`FabricBlockEntityTypeBuilder`), los `LootTableEvents.MODIFY`, y llega a
+  `ModPotions.registerPotions`. **Siguiente fallo**:
+  `AssertionError: Missing intrusive holder for ResourceKey[minecraft:potion /
+  adventurerscookbook:vitality_potion]` en `MappedRegistry.register` llamado desde
+  `ModPotions.registerPotion` (línea 33) al usar
+  `Registry.registerForHolder(BuiltInRegistries.POTION, ...)`. `POTION` es un registro
+  no-intrusive en 26.3 y el adaptador, al reabrirlo sin Mixin, le pone un
+  `unregisteredIntrusiveHolders` vacío; el `register` de Minecraft exige entonces un
+  holder intrusivo y falla. No se generó `.hmod` (`0 generated ... 1 failed`). Sigue
+  pendiente la reapertura correcta de registros de Minecraft (sin Mixin) y, después,
+  la representación de bloques/entidades/eventos.
+- **The Copper Rail 0.9.12**: el entrypoint termina en `entrypoint_ok` y
+  `sync_content_mods.py` genera `horizon-mods/thecopperrail.hmod` con **0 ítems, 0
+  bloques y 17 ficheros de assets/data**; avisa que `CopperRailBlock` no es
+  representable (clase no simple y propiedades `[inverted, powered, shape, waterlogged]`)
+  y omite el bloque y su `BlockItem`. **Verificación real en Horizon temporal**: se
+  montó una instancia temporal con el `.hmod` generado, runtime del bridge y mundo
+  nuevo `T15Rail` en `horizon-client --headless`; el juego **no llega a abrir el
+  mundo** y termina con código 1:
+  `Horizon: recipe data/thecopperrail/recipe/copper_rail.json: result: unknown item
+  thecopperrail:copper_rail` / `Horizon crashed`. Por tanto **no es compatible**: el
+  `.hmod` no declara ítem ni bloque, y la receta copiada rompe la carga de Horizon. El
+  siguiente bloqueo es el modelo de contenido para bloques personalizados/estados y la
+  coherencia de assets/data (recetas/loot tables) cuando se omiten bloques; además sus
+  3 mixins de vagonetas siguen sin ejecutarse.
+- **Copper Hopper 0.25.2+26.3**: pasa la configuración y la creación/acceso a
+  `MenuType` (el class tweaker de `fabric-menu-api-v1` ya ensancha
+  `MenuType$MenuSupplier` y su constructor), pero falla al registrar el menú en
+  `BuiltInRegistries.MENU`. **Siguiente fallo**:
+  `AssertionError: Missing intrusive holder for ResourceKey[minecraft:menu /
+  copperhopper:copper_hopper]` en `MappedRegistry.register` (línea 112 de
+  `FabricMainInitializer`), el mismo problema de reapertura de registros no-intrusivos
+  que Adventurer's CookBook. No se generó `.hmod` (`0 generated ... 1 failed`). Siguen
+  pendientes la reapertura correcta de registros, Mixin/entidad/block entity y el
+  modelo de bloques personalizados.
+
+### 22.4 Resumen del avance
+
+El access widener/class tweaker de acceso queda cubierto y verificado con un mod propio
+y con los 3 mods reales: ya no es el bloqueo de entrada. Los siguientes fallos reales
+son ahora (1) la reapertura de registros de Minecraft en el adaptador sin Mixin
+(`Missing intrusive holder` en registros no-intrusivos como `POTION` y `MENU`), que
+bloquea a Adventurer's CookBook y Copper Hopper; y (2) la representación de bloques
+personalizados/estados y la coherencia de recetas/loot tables en el `.hmod`, que deja a
+The Copper Rail generando un paquete vacío que además hace fallar la carga de Horizon.
+No se ha declarado compatible ningún mod: The Copper Rail solo termina `onInitialize`,
+pero su contenido generado no funciona en el juego.

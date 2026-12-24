@@ -41,15 +41,18 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import net.fabricmc.api.EnvType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.loader.api.ModContainer;
 import net.fabricmc.loader.api.entrypoint.EntrypointContainer;
 import net.fabricmc.loader.api.metadata.ModMetadata;
 import net.fabricmc.loader.api.metadata.ModOrigin;
 import net.fabricmc.loader.impl.FabricLoaderImpl;
+import net.fabricmc.loader.impl.launch.FabricLauncherBase;
 import net.fabricmc.loader.impl.FormattedException;
 import net.fabricmc.loader.impl.metadata.EntrypointMetadata;
 import net.fabricmc.loader.impl.metadata.LoaderModMetadata;
+import net.fabricmc.loader.impl.transformer.FabricTransformer;
 import net.fabricmc.loader.impl.util.log.Log;
 
 import org.slf4j.Logger;
@@ -143,17 +146,9 @@ final class Bridge {
         try {
             Files.createDirectories(options.gameDir);
             System.setProperty("fabric.modsFolder", options.modsDir.toString());
-            ClassLoader gameClassLoader = createGameClassLoader();
-            if (gameClassLoader != null) {
-                Class<?> adapterClass = Class.forName(FABRIC_ADAPTER_CLASS, true, gameClassLoader);
-                fabricCommandBridge = (FabricCommandBridge) adapterClass.getDeclaredConstructor().newInstance();
-                if (fabricCommandBridge instanceof FabricContentBridge contentBridge) {
-                    fabricContentBridge = contentBridge;
-                }
-                fabricCommandBridge.bootstrap();
-                logger.info("Fabric command adapter active ({})", FABRIC_ADAPTER_CLASS);
-            }
-            BridgeGameProvider provider = new BridgeGameProvider(options.gameDir, fabricCommandBridge != null);
+            ClassLoader gameClassLoader = createGameClassLoader(options.envType);
+            boolean fabricAdapter = gameClassLoader != null;
+            BridgeGameProvider provider = new BridgeGameProvider(options.gameDir, fabricAdapter);
             BridgeLauncher launcher = new BridgeLauncher(
                     options.envType,
                     provider,
@@ -164,6 +159,20 @@ final class Bridge {
             provider.initialize(launcher);
             loader.load();
             loader.freeze();
+            AccessTweakers.Result tweakers = AccessTweakers.load(
+                    loader,
+                    FabricLauncherBase.getLauncher().getMappingConfiguration().getRuntimeNamespace());
+            logger.info("Access class tweakers loaded: {} file(s), {} target class(es)",
+                    tweakers.files(), tweakers.targets());
+            if (fabricAdapter) {
+                Class<?> adapterClass = Class.forName(FABRIC_ADAPTER_CLASS, true, gameClassLoader);
+                fabricCommandBridge = (FabricCommandBridge) adapterClass.getDeclaredConstructor().newInstance();
+                if (fabricCommandBridge instanceof FabricContentBridge contentBridge) {
+                    fabricContentBridge = contentBridge;
+                }
+                fabricCommandBridge.bootstrap();
+                logger.info("Fabric command adapter active ({})", FABRIC_ADAPTER_CLASS);
+            }
             discoverAndRunEntrypoints(loader);
         } catch (FormattedException e) {
             String message = describe(e);
@@ -405,7 +414,7 @@ final class Bridge {
         return namespaces;
     }
 
-    private static ClassLoader createGameClassLoader() {
+    private static ClassLoader createGameClassLoader(EnvType envType) {
         String classpath = System.getenv(GAME_CLASSPATH_ENV);
         if (classpath == null || classpath.isBlank()) {
             return null;
@@ -429,7 +438,54 @@ final class Bridge {
         if (urls.isEmpty()) {
             return null;
         }
-        return new URLClassLoader(urls.toArray(URL[]::new), Bridge.class.getClassLoader());
+        return new GameClassLoader(urls.toArray(URL[]::new), Bridge.class.getClassLoader(), envType);
+    }
+
+    /** Game class loader that applies Fabric Loader's access class tweaks before defining. */
+    private static final class GameClassLoader extends URLClassLoader {
+        private final EnvType envType;
+
+        GameClassLoader(URL[] urls, ClassLoader parent, EnvType envType) {
+            super(urls, parent);
+            this.envType = envType;
+        }
+
+        @Override
+        protected Class<?> findClass(String name) throws ClassNotFoundException {
+            URL resource = findResource(name.replace('.', '/') + ".class");
+            if (resource == null) {
+                throw new ClassNotFoundException(name);
+            }
+            byte[] bytes;
+            try (InputStream in = resource.openStream()) {
+                bytes = in.readAllBytes();
+            } catch (IOException e) {
+                throw new ClassNotFoundException(name, e);
+            }
+            try {
+                bytes = FabricTransformer.transform(false, envType, name, bytes);
+            } catch (RuntimeException e) {
+                throw new ClassNotFoundException("Failed to transform class " + name, e);
+            }
+            definePackageIfNeeded(name);
+            return defineClass(name, bytes, 0, bytes.length);
+        }
+
+        private void definePackageIfNeeded(String name) {
+            int dot = name.lastIndexOf('.');
+            if (dot <= 0) {
+                return;
+            }
+            String packageName = name.substring(0, dot);
+            if (getDefinedPackage(packageName) != null) {
+                return;
+            }
+            try {
+                definePackage(packageName, null, null, null, null, null, null, null);
+            } catch (IllegalArgumentException ignored) {
+                // Another class in the same package defined it concurrently.
+            }
+        }
     }
 
     private static boolean isUserMod(ModContainer mod) {

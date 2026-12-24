@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "ferroloom-awtest",
+  "version": "1.0.0",
+  "name": "FerroLoom Access Widener Fixture",
+  "environment": "client",
+  "entrypoints": {
+    "main": ["dev.ferroloom.fixture.aw.AccessWidenerMod"]
+  },
+  "accessWidener": "ferroloom.accesswidener",
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "*",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

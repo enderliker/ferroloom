@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 
@@ -89,7 +90,7 @@ final class BridgeGameProvider implements GameProvider {
 
     @Override
     public Set<BuiltinTransform> getBuiltinTransforms(String className) {
-        return Collections.emptySet();
+        return EnumSet.of(BuiltinTransform.CLASS_TWEAKS);
     }
 
     @Override
