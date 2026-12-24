@@ -2,7 +2,7 @@
 name = "mod-ferroloom"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "GPL-3.0-only"
 description = "FerroLoom: supervise a separate Fabric Loader JVM from Horizon."
 
 [dependencies]

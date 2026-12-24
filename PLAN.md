@@ -3611,3 +3611,79 @@ analizador declara (namespace `minecraft` no copiado) mientras todo su contenido
 representable (bloques, ítems, recetas propias, sonidos y pestaña creativa propia)
 funciona en el juego. Los directorios temporales de esta verificación se limpiaron al
 terminar.
+
+## 27. Tarea 20: preparación de la versión 0.1.0
+
+Fecha: 2026-12-24. Sin funciones nuevas. Se preparó el release 0.1.0 (sin publicarlo
+ni hacer público el repositorio): licencia GPL-3.0-only, avisos de terceros, README
+para usuarios, guía de desarrollo separada y script único de instalación/arranque
+probado en un clon limpio.
+
+### 27.1 Licencia y dependencias
+
+- `Cargo.toml` pasa de `MIT` a `GPL-3.0-only`; se añade `LICENSE` (GPL-3.0) y
+  `LICENSES/` con los textos de LGPL-3.0, Apache-2.0, MIT y BSD-3-Clause (ASM).
+- `THIRD_PARTY_NOTICES.md` lista las 49 dependencias Rust de `Cargo.lock` con licencia
+  y origen, el SDK de Horizon (LGPL-3.0-or-later, compatibilidad con GPLv3), la
+  plantilla MIT de Horizon, los 12 jars Java fijados por SHA-256 (Fabric Loader/API
+  Apache-2.0, ASM BSD-3-Clause, SLF4J MIT, Gson y Log4j2 Apache-2.0), las herramientas
+  externas no distribuidas (Minecraft propietario, JDK 25, Python, Rust, launcher) y
+  los 5 mods de terceros probados sin redistribuirlos. Todas las licencias son
+  compatibles con GPL-3.0-only.
+
+### 27.2 README de usuarios y guía de desarrollo
+
+- `README.md` queda orientado a usuarios: aviso destacado de que FerroLoom y los mods
+  corren **sin sandbox**, requisitos, instalación con el script, cómo añadir mods y
+  sincronizar/análisis estático, tabla de mods probados con 0.1.0, alcance y límites,
+  solución de problemas y licencia.
+- El detalle de compilación, suite de tests, instalación manual, verificación headless
+  y estructura se movió a [`docs/development.md`](docs/development.md).
+
+### 27.3 Script único de instalación y arranque Linux
+
+`tools/install_linux.sh` crea una instancia nueva (se niega si el nombre/id ya existe),
+fija `nightly-2026-12-20-c666da0`, prepara recursos solo si faltan, compila/instala
+bridge, adaptador, mod de ejemplo y mod nativo (en carpeta plana de staging), copia
+mods opcionales (`--mods-dir`), sincroniza contenido y arranca con
+`horizon-launcher play --instance ...` y `FERROLOOM_GAME_CLASSPATH` exportado. Incluye
+`--headless` para verificar el arranque sin ventana: copia los recursos fuera del
+directorio del launcher (por los leases de `horizon-client`), ejecuta el cliente con
+un mundo nuevo y comprueba `[ferroloom] bridge ready` en `logs/latest.log`.
+
+También se corrigió en `tools/generate_content_mod.py` el orden de la validación del
+id Horizon: un mod sin contenido (como `ferroloom-example`, cuyo id lleva guion) debe
+marcarse `skipped` antes de validar el id como empaquetable; antes fallaba en una
+instancia nueva al ejecutar `sync_content_mods.py`.
+
+Prueba en clon limpio (`<clon-limpio>`), con launcher home, `HORIZON_HOME` y
+`XDG_*` aislados en temporales y sin tocar instancias/mundos reales:
+
+- `./tools/install_linux.sh --instance fl-release --world FLReleaseTest --headless`:
+  exit 0; `sync: 0 generated, 0 unchanged, 1 skipped, 0 removed, 0 failed`; nativo
+  `native-c666da0-4df9234e0c4c built and selected for its instance`; el cliente abrió
+  el mundo nuevo, el log contiene el descubrimiento de `ferroloom-example`,
+  `entrypoint ok`, `bridge ready (mods=1)` y el crash report (timeout conocido)
+  lista `Native Mods: ferroloom 0.1.0, horizon_inventory 0.1.0`; el script devolvió 0.
+- La ruta interactiva por defecto (`horizon-launcher play`) no se ejecutó en la prueba
+  porque requiere cuenta/window; el script la invoca con los mismos artefactos
+  instalados y el `FERROLOOM_GAME_CLASSPATH` exportado.
+
+### 27.4 Auditoría del historial de git
+
+- Revisados todos los blobs de las 31 confirmaciones: no hay jars, `.class`, `.nbt`,
+  mundos/saves, `.mca`, claves privadas, tokens, credenciales, `accounts.json`,
+  claves de API ni jars de mods de terceros. Los únicos JSON/recursos versionados son
+  los ejemplos/fixtures propios del proyecto.
+- Sí se encontraron **rutas personales absolutas** en `PLAN.md` y `docs/task-*.md`
+  de confirmaciones anteriores y del árbol actual (directorio home del usuario y
+  temporales de prueba). No se reescribió el historial: hace falta aprobación
+  explícita. En este commit se sanearon las copias actuales de `PLAN.md` y
+  `docs/task-*.md` con marcadores genéricos (`<repo>`, `<clon-limpio>`,
+  `<instancia-de-prueba>`, `/tmp/ferroloom/...`).
+
+### 27.5 Pruebas ejecutadas
+
+Suite Python completa (12 scripts), `cargo test --offline` (45 tests), `cargo fmt --
+--check` y `cargo clippy --offline --all-targets -- -D warnings`: todo pasa tras los
+cambios. `bash -n tools/install_linux.sh` limpio.

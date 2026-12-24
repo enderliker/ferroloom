@@ -1,0 +1,222 @@
+# Desarrollo de FerroLoom
+
+Guía para compilar, probar e instalar FerroLoom desde el código fuente. Para usar
+FerroLoom con mods Fabric, consulta el [`README.md`](../README.md).
+
+## Requisitos de desarrollo
+
+Probado en Linux x86_64 con:
+
+- **Rust/rustup** y el toolchain fijado por el SDK, `1.99.1`:
+  ```sh
+  rustup toolchain install 1.99.1 --profile minimal
+  ```
+- **`cargo-horizon-mod`** del commit de Horizon fijado en `horizon-mod.toml`
+  (`c666da0ce8ba97d5542e9d321d40f9df10455e29`):
+  ```sh
+  cargo install --locked --git https://github.com/horizon-rust/horizon \
+    --rev c666da0ce8ba97d5542e9d321d40f9df10455e29 cargo-horizon-mod
+  ```
+- **JDK 25**: `java`, `javac` y `jar` en `PATH` o `JAVA_HOME` (probado con Temurin
+  25.0.5.1). Se puede forzar un ejecutable concreto con `FERROLOOM_JAVA=/ruta/a/java`.
+- **Python 3.10+** (solo biblioteca estándar).
+- **Git**.
+- **Horizon launcher** (`horizon-launcher` en `PATH`) con la versión
+  `nightly-2026-12-20-c666da0` (Minecraft 26.3) instalada para la prueba en juego.
+- **Minecraft 26.3 local** para compilar el adaptador de APIs reales: por defecto se
+  busca la instalación de PrismLauncher (`~/.local/share/PrismLauncher`); se puede
+  indicar otra con `FERROLOOM_MINECRAFT_VERSION_JSON`,
+  `FERROLOOM_MINECRAFT_LIBRARIES`, `FERROLOOM_MINECRAFT_JAR` o
+  `FERROLOOM_MINECRAFT_CLASSPATH` (ver `tools/build_real_api_mod.py`).
+- **Red** la primera vez: `cargo horizon-mod check` descarga y verifica el SDK en
+  `.horizon/sdk/` (ignorado por git), `tools/fetch_jvm_libs.py` descarga los jars Java
+  con SHA-256 fijado en `runtime/` (ignorado por git) y Cargo descarga las dependencias
+  del SDK.
+
+## Compilar y probar sin abrir el juego
+
+Desde la raíz de un clon limpio:
+
+```sh
+git clone <url-del-repo> ferroloom
+cd ferroloom
+
+# 1. Descargar/verificar el SDK fijado y comprobar el manifiesto y el uso de la API.
+#    Esto crea .horizon/sdk/ (ignorado por git).
+cargo horizon-mod check
+
+# 2. Descargar los jars Java fijados (Fabric Loader, Fabric API, ASM, SLF4J, Gson,
+#    Log4j2) a runtime/.
+python3 tools/fetch_jvm_libs.py
+
+# 3. Compilar el bridge Java, el adaptador de APIs reales y el mod Fabric de ejemplo.
+python3 tools/build_bridge.py
+python3 tools/build_example_mod.py
+python3 tools/build_real_api_mod.py
+
+# 4. Pruebas automáticas.
+python3 tools/test_bridge.py
+python3 tools/test_real_api.py
+python3 tools/test_item_use.py
+python3 tools/test_access_widener.py
+python3 tools/test_content_generation.py
+python3 tools/test_sync_content_mods.py
+python3 tools/test_omitted_references.py
+python3 tools/test_registry_registration.py
+python3 tools/test_mod_analysis.py
+python3 tools/test_resource_loader.py
+python3 tools/test_vanilla_block_item.py
+python3 tools/test_sounds_custom_tab.py
+cargo test
+cargo fmt -- --check
+cargo clippy --all-targets -- -D warnings
+
+# 5. Construir y verificar el paquete nativo .hmod.
+cargo horizon-mod build
+cargo horizon-mod check target/horizon-mod/ferroloom.hmod
+```
+
+Resultados esperados:
+
+- `tools/test_bridge.py`: `All 8 bridge tests passed.`
+- `tools/test_real_api.py`: `Real API command bridge test passed.`
+- `tools/test_item_use.py`: `Java item-use bridge test passed.` (ejecuta `Item.use` real,
+  ítems sin override no anunciados, `UNSUPPORTED_CONTEXT` sin tumbar el bridge y acciones
+  `give_item`/`remove_item`/`place_block`/`cooldown`).
+- `tools/test_access_widener.py`: `Access widener/class tweaker bridge test passed.`
+- `tools/test_content_generation.py`: `Content generation test passed.`
+- `tools/test_sync_content_mods.py`: `Content sync test passed.`
+- `tools/test_omitted_references.py`: `Omitted reference validation test passed.`
+- `tools/test_registry_registration.py`: `Registry kind registration test passed.`
+- `tools/test_mod_analysis.py`: `Mod analysis test passed.`
+- `tools/test_resource_loader.py`: `Resource loader bridge test passed.`
+- `tools/test_vanilla_block_item.py`: `Vanilla BlockItem generation test passed.`
+- `tools/test_sounds_custom_tab.py`: `Block sounds and custom creative tab test passed.`
+- `cargo test`: 45 tests pasan. Los tests de integración
+  `full_flow_with_example_mod_logs_and_shuts_down_cleanly`,
+  `full_flow_command_round_trip_with_example_mod` y
+  `full_flow_player_join_event_before_ready_with_example_mod` lanzan la JVM real y
+  necesitan los artefactos de los pasos 2–3 (`runtime/`,
+  `build/bridge/ferroloom-bridge.jar`, `examples/fabric-mod/build/ferroloom-example.jar`).
+- `cargo horizon-mod build`: `Built ./target/horizon-mod/ferroloom.hmod`.
+- `cargo horizon-mod check target/horizon-mod/ferroloom.hmod`: reporta
+  `ferroloom 0.1.0 (native-mod, format native-1/c666da0.../4b21053b..., for 26.3)`.
+
+Si las dependencias de Cargo ya están en caché, se puede añadir `--offline` a los
+comandos de Cargo.
+
+## Instalación manual en una instancia
+
+El script `tools/install_linux.sh` automatiza estos pasos. Para hacerlo a mano:
+
+1. **Crear una instancia nueva y fijarla a la versión del pin**:
+   ```sh
+   horizon-launcher instance create ferroloom
+   horizon-launcher instance version ferroloom nightly-2026-12-20-c666da0
+   horizon-launcher prepare --version nightly-2026-12-20-c666da0
+   ```
+2. **Compilar el mod nativo** en una carpeta plana (en el workspace de desarrollo, los
+   checkouts de referencia ignorados en la raíz hacen fallar el empaquetador si se
+   apunta a la raíz; el script hace la copia plana por ti):
+   ```sh
+   horizon-launcher native-build <carpeta-plana> \
+     --instance ferroloom \
+     --version nightly-2026-12-20-c666da0 \
+     --trust-native-code --verbose
+   ```
+3. **Instalar el runtime Java y el mod de ejemplo** en el directorio de juego de la
+   instancia (`horizon-launcher instance list --json` muestra su `home`):
+   ```sh
+   python3 tools/install_dev.py --instance-dir <game-dir>
+   ```
+   Copia `ferroloom-bridge.jar` y los jars de `runtime/` a
+   `<game-dir>/ferroloom/bridge/`, y `ferroloom-example.jar` a
+   `<game-dir>/fabric-mods/`. Overrides de desarrollo: `FERROLOOM_BRIDGE_DIR`,
+   `FERROLOOM_FABRIC_MODS` y `FERROLOOM_JAVA`.
+4. **Sincronizar contenido y exportar el classpath del juego**:
+   ```sh
+   python3 tools/sync_content_mods.py --instance-dir <game-dir>
+   export FERROLOOM_GAME_CLASSPATH="$(cat build/real-api-mod/game-classpath.txt)"
+   ```
+5. **Jugar**:
+   ```sh
+   horizon-launcher play --instance ferroloom
+   ```
+   Con el mundo abierto, `latest.log` debe mostrar el descubrimiento del mod de ejemplo,
+   su `onInitialize` y `bridge ready (mods=1)`. En el chat, `/floom hello Ender` responde
+   `Hello, Ender!` y al entrar al mundo aparece `Welcome, <jugador>!`.
+
+## Verificación headless (opcional, para CI o pruebas sin ventana)
+
+Necesita recursos de Minecraft 26.3 preparados. Se pueden preparar desde una
+instalación de PrismLauncher/MultiMC o desde el launcher oficial con
+`horizon-launcher prepare --version nightly-2026-12-20-c666da0`, o a mano con
+`horizon-prepare`:
+
+```sh
+"$HORIZON_LAUNCHER_HOME/versions/nightly-2026-12-20-c666da0/horizon-prepare" \
+  --prepare --prism-dir <prism-dir> --output <resources>
+```
+
+Con el mod nativo ya instalado con `horizon-launcher native-build` y el runtime Java
+instalado en un `game-dir` scratch:
+
+```sh
+RUN=/tmp/ferroloom-headless
+mkdir -p "$RUN/home" "$RUN/game" "$RUN/player" \
+  "$RUN/xdg-data" "$RUN/xdg-config" "$RUN/xdg-cache"
+python3 tools/install_dev.py --instance-dir "$RUN/game"
+export FERROLOOM_GAME_CLASSPATH="$(cat build/real-api-mod/game-classpath.txt)"
+
+# Directorio de la versión nativa instalada por el launcher. El nombre exacto
+# (native-c666da0-...) lo imprime horizon-launcher native-build o se ve en
+# "$HORIZON_LAUNCHER_HOME/versions/".
+VERSION_DIR="$HORIZON_LAUNCHER_HOME/versions/<native-c666da0-...>"
+
+HORIZON_HOME="$RUN/home" HORIZON_NO_AUDIO=1 \
+XDG_DATA_HOME="$RUN/xdg-data" XDG_CONFIG_HOME="$RUN/xdg-config" \
+XDG_CACHE_HOME="$RUN/xdg-cache" \
+"$VERSION_DIR/horizon-client" \
+  --resources <resources> \
+  --home "$RUN/home" --game-dir "$RUN/game" --player-dir "$RUN/player" \
+  --headless --world FerroLoomTest --test-terrain --frames 900 --timeout-seconds 25
+
+grep '\[ferroloom\]' "$RUN/player/logs/latest.log"
+```
+
+Notas:
+
+- Usa un **nombre de mundo nuevo** en `--world` para la prueba headless; reutilizar un
+  mundo interrumpido puede impedir que abra.
+- El cliente headless con `--timeout-seconds` termina con código 1 y genera un crash
+  report en `player/crash-reports/`; es la limitación conocida. Antes de terminar debe
+  haber abierto el mundo y volcado las líneas de `[ferroloom]` en `latest.log`.
+- El crash report debe listar `Native Mods: ferroloom 0.1.0, horizon_inventory 0.1.0`.
+
+## Estructura del repositorio
+
+```text
+horizon-mod.toml        # manifiesto Horizon: id ferroloom, side both, pin c666da0 / 26.3
+Cargo.toml / Cargo.lock # mod nativo Rust mod-ferroloom
+src/                    # lib.rs, config.rs, ipc.rs, bridge.rs, actions.rs y tests Rust
+bridge/                 # bridge Java (protocolo NDJSON, launcher sin Knot/Mixin)
+examples/fabric-mod/    # mod Fabric de ejemplo (ferroloom-example)
+tools/                  # fetch_jvm_libs.py, build_*.py, analyze_mod.py, sync_content_mods.py,
+                        # install_dev.py, install_linux.sh y tests
+tests/fixtures/         # fixtures Java usados por los tests
+docs/                   # notas de verificación por tarea y esta guía
+LICENSE / LICENSES/     # GPL-3.0-only y textos de licencias de terceros
+THIRD_PARTY_NOTICES.md  # avisos y compatibilidad de dependencias
+runtime/, build/, target/, .horizon/, examples/*/build/  # generados/ignorados
+```
+
+Los checkouts de referencia del workspace de desarrollo (`horizon/`,
+`horizon-mod-template/`, `fabric-loader/`, `fabric-api/`) están ignorados por git y no
+forman parte del repo. En un clon limpio no existen; si se copian dentro de la raíz,
+`cargo horizon-mod` y `horizon-launcher native-build .` fallan porque empaquetan el
+árbol plano completo, así que conviene mantenerlos fuera o compilar el mod en una
+carpeta plana aparte.
+
+## Detalle de arquitectura y verificaciones
+
+Consultar [`PLAN.md`](../PLAN.md) y [`docs/task-*.md`](.).

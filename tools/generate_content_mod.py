@@ -366,12 +366,6 @@ def generate_content_mod(
             json.dumps(declaration, ensure_ascii=False, indent=2) + "\n"
         ).encode("utf-8")
 
-    if not HORIZON_ID.match(metadata["id"]):
-        raise RuntimeError(
-            f"Fabric mod id {metadata['id']!r} is not a valid Horizon id ([a-z0-9_]); "
-            "id/namespace mapping is not implemented yet"
-        )
-
     created_ids = [item["id"] for item in items]
     created_ids.extend(
         block["id"] for block in declared_blocks if block.get("hasBlockItem") is not False
@@ -463,6 +457,12 @@ def generate_content_mod(
 
     if not items and not declared_blocks and not files:
         return None
+
+    if not HORIZON_ID.match(metadata["id"]):
+        raise RuntimeError(
+            f"Fabric mod id {metadata['id']!r} is not a valid Horizon id ([a-z0-9_]); "
+            "id/namespace mapping is not implemented yet"
+        )
 
     manifest = _manifest_text(metadata, extra_namespaces)
     out_dir = out_dir.resolve()
