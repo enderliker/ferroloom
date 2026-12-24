@@ -196,7 +196,7 @@ def main() -> None:
         assert any("clase de bloque propia" in reason for reason in bad.blockers), bad.blockers
 
 
-        # Required Fabric API submodule is not exposed by the bridge: blocker.
+        # fabric-resource-loader-v0 is exposed and its representable resources work.
         submodule_jar = tmp / "submodule.jar"
         with zipfile.ZipFile(simple_jar) as source, zipfile.ZipFile(submodule_jar, "w") as target:
             for item in source.infolist():
@@ -207,8 +207,22 @@ def main() -> None:
                     data = json.dumps(meta).encode()
                 target.writestr(item, data)
         submodule = analyze_jar(submodule_jar)
-        assert submodule.verdict == "no compatible", (submodule.blockers, submodule.partial)
-        assert any("fabric-resource-loader-v0" in reason for reason in submodule.blockers), submodule.blockers
+        assert submodule.verdict == "compatible", (submodule.blockers, submodule.partial)
+        assert any("fabric-resource-loader-v0" in reason for reason in submodule.supported), submodule.supported
+
+        # Other Fabric API submodules are still not exposed by the bridge: blocker.
+        other_jar = tmp / "other-submodule.jar"
+        with zipfile.ZipFile(simple_jar) as source, zipfile.ZipFile(other_jar, "w") as target:
+            for item in source.infolist():
+                data = source.read(item.filename)
+                if item.filename == "fabric.mod.json":
+                    meta = json.loads(data)
+                    meta["depends"]["fabric-networking-api-v1"] = "*"
+                    data = json.dumps(meta).encode()
+                target.writestr(item, data)
+        other = analyze_jar(other_jar)
+        assert other.verdict == "no compatible", (other.blockers, other.partial)
+        assert any("fabric-networking-api-v1" in reason for reason in other.blockers), other.blockers
 
         # Partial: a custom Item subclass cannot be verified statically.
         partial_source = """\

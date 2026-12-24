@@ -31,7 +31,10 @@ TARGET_VERSIONS = {
     "fabricloader": "0.20.1",
     "java": "25.0.5",
     "fabric-api": "0.170.0",
+    "fabric-resource-loader-v0": "3.3.31",
+    "fabric-resource-loader-v1": "3.1.4",
 }
+RESOURCE_LOADER_IDS = {"fabric-resource-loader-v0", "fabric-resource-loader-v1"}
 
 ALLOWED_ITEM_PROPERTY_METHODS = {
     "<init>",
@@ -555,9 +558,18 @@ def classify_external_class(name: str) -> tuple[str, str] | None:
         if name.startswith("net/fabricmc/fabric/api/command/v2/"):
             return None
         if name.startswith("net/fabricmc/fabric/api/creativetab/v1/"):
-            if name == "net/fabricmc/fabric/api/creativetab/v1/FabricCreativeModeTab":
-                return ("partial", "constructor de pestañas creativas propio no representable como datos")
             return None
+        if name.startswith("net/fabricmc/fabric/api/resource/"):
+            if name in {
+                "net/fabricmc/fabric/api/resource/ResourceReloadListenerKeys",
+                "net/fabricmc/fabric/api/resource/ResourcePackActivationType",
+            }:
+                return None
+            return (
+                "partial",
+                "API de resource reload/builtin pack con lógica Java no ejecutada por Horizon "
+                f"({name}); los assets/data del jar sí se copian",
+            )
         if name.startswith("net/fabricmc/fabric/api/biome/v1/"):
             return ("partial", "generación de mundo/biomas mediante Fabric API no verificable en 0.1")
         if name.startswith("net/fabricmc/fabric/api/itemgroup/v1/"):
@@ -758,6 +770,11 @@ def analyze_jar(path: Path) -> Analysis:
                     elif result is None:
                         analysis.caveat(
                             f"no se pudo evaluar la restricción de {dep_id} {constraint!r}"
+                        )
+                    elif dep_id in RESOURCE_LOADER_IDS:
+                        analysis.support(
+                            f"depende de {dep_id}; los assets/data del jar se representan como "
+                            "recursos del paquete Horizon"
                         )
                 elif dep_id == "fabric-api":
                     # Bundled Fabric API version is part of the runtime.

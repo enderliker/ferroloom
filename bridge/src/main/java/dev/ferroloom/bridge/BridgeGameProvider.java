@@ -5,7 +5,9 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import net.fabricmc.loader.api.metadata.ModMetadata;
@@ -69,6 +71,20 @@ final class BridgeGameProvider implements GameProvider {
                     .setName("Fabric API (FerroLoom adapter)")
                     .build();
             mods.add(new BuiltinMod(Collections.singletonList(gameDir), fabricApi));
+            // Resource loading is represented by copying the mod's own assets/ and data/
+            // into the generated Horizon content package. Expose the matching Fabric API
+            // module ids so mods declaring them resolve in Loader instead of failing
+            // with MOD_RESOLUTION.
+            Map<String, String> resourceModules = new LinkedHashMap<>();
+            resourceModules.put("fabric-resource-loader-v0", "3.3.31+4fc5413f5d");
+            resourceModules.put("fabric-resource-loader-v1", "3.1.4+67333dbc5d");
+            for (Map.Entry<String, String> module : resourceModules.entrySet()) {
+                ModMetadata moduleMetadata = new BuiltinModMetadata.Builder(
+                                module.getKey(), module.getValue())
+                        .setName("Fabric Resource Loader (FerroLoom adapter)")
+                        .build();
+                mods.add(new BuiltinMod(Collections.singletonList(gameDir), moduleMetadata));
+            }
         }
         return mods;
     }

@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "ferroloom_resourceloader",
+  "version": "1.0.0",
+  "name": "FerroLoom Resource Loader Fixture",
+  "environment": "*",
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "*",
+    "fabric-resource-loader-v0": "*"
+  }
+}
