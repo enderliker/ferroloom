@@ -1,10 +1,19 @@
 # FerroLoom 0.1.0
 
-FerroLoom ejecuta mods Fabric dentro de [Horizon](https://github.com/horizon-rust/horizon)
-mediante una **JVM separada** supervisada por un mod nativo en Rust. Un bridge Java
-embebe Fabric Loader 0.20.1 **sin Knot y sin Mixin**: descubre los jars de una carpeta
-de mods, valida su `fabric.mod.json`, ejecuta el entrypoint `main`
-(`ModInitializer.onInitialize`) y reenvía los logs al `latest.log` de Horizon.
+FerroLoom permite usar algunos mods de Fabric dentro de [Horizon](https://github.com/horizon-rust/horizon):
+por ejemplo, mods que añaden ítems, bloques sencillos, recetas y comandos. Es un
+proyecto **experimental y muy limitado**: la mayoría de los mods de Fabric todavía no
+funcionarán; solo se soporta un subconjunto pequeño (ver «Versión 0.1: alcance y
+límites»).
+
+FerroLoom no es un proyecto oficial y no está afiliado, patrocinado ni aprobado por
+Mojang, Microsoft, Horizon ni Fabric.
+
+FerroLoom ejecuta mods Fabric dentro de Horizon mediante una **JVM separada**
+supervisada por un mod nativo en Rust. Un bridge Java embebe Fabric Loader 0.20.1
+**sin Knot y sin Mixin**: descubre los jars de una carpeta de mods, valida su
+`fabric.mod.json`, ejecuta el entrypoint `main` (`ModInitializer.onInitialize`) y
+reenvía los logs al `latest.log` de Horizon.
 
 > [!WARNING]
 > **Sin sandbox de seguridad.** Ni FerroLoom (mod nativo Rust y bridge JVM) ni los mods
@@ -59,11 +68,18 @@ Probado en **Linux x86_64** con:
 
 ## Instalación rápida en Linux
 
-Desde la raíz de un clon del repositorio:
+Desde una carpeta cualquiera:
 
 ```sh
+git clone https://github.com/enderliker/ferroloom.git
+cd ferroloom
 ./tools/install_linux.sh
 ```
+
+> **Aviso:** la ruta con ventana de `tools/install_linux.sh` (el arranque final con
+> `horizon-launcher play --instance ...`) **todavía no está verificada**; queda
+> pendiente de que el autor la pruebe. Solo se ha probado la ruta `--headless` en un
+> clon limpio.
 
 El script:
 
@@ -139,22 +155,29 @@ paquete parcial.
 
 ## Mods probados con 0.1.0
 
-Resultados registrados en [`PLAN.md`](PLAN.md) (secciones 25–26) en instancias
-temporales aisladas y en la instancia de prueba habitual, todos juntos. Los jars de
-terceros **no** están en este repositorio ni se redistribuyen.
+Resultados registrados en [`PLAN.md`](PLAN.md) (secciones 25–26). Los jars de terceros
+**no** están en este repositorio ni se redistribuyen.
 
-| Mod | Versión | Licencia | Analizador | Resultado real |
-|---|---|---|---|---|
-| Compressed Blocks | 1.0.3 | CC0-1.0 | `compatible` | **Funciona**: 12 ítems y 24 recetas; `/give`, `/recipe give` y `/clear` pasan |
-| Craft Infested Blocks | 1.0.0 | MIT | `compatible` | **Funciona**: 7 recetas y 7 advancements (depende de `fabric-resource-loader-v0`, expuesto por FerroLoom) |
-| Unobtainable Blocks | 1.4.0+mc26.3 | MIT | `compatible` | **Funciona**: 7 ítems `BlockItem` de bloques vanilla que colocan su bloque |
-| Stacked Blocks | 26.09.15-26.3-fabric | MIT | `parcial` | **Contenido funcional**: 56 bloques, recetas, sonidos de 26.3 y pestaña creativa propia; quedan fuera dos archivos del namespace `minecraft` (`lead`) |
-| Simple Playtime Command | 1.1.0+mc26.3 | MIT | `parcial` | **Comando registrado, ejecución falla**: su handler necesita un jugador real (`HANDLER_FAILED`) |
-| FerroLoom Example (incluido) | 1.0.0 | GPL-3.0-only | — | `/floom hello <nombre>` y `Welcome, <jugador>!` |
+- **Probados jugando con ventana, todos juntos** en la instancia de prueba:
+  Compressed Blocks, Craft Infested Blocks, Unobtainable Blocks, Stacked Blocks y los
+  mods de ejemplo de FerroLoom (`ferroloom-example` y `ferroloom_content`).
+- **Probado solo sin ventana (`--headless`)**, en una instancia temporal aislada:
+  Simple Playtime Command. **No estuvo** en la instancia de prueba con ventana.
 
-Los límites documentados explican los dos resultados parciales: los comandos no tienen
-contexto real de jugador/servidor/mundo y los recursos del namespace `minecraft` fuera
-de tags no se copian.
+| Mod | Versión | Licencia | Analizador | Modo de prueba | Resultado real |
+|---|---|---|---|---|---|
+| Compressed Blocks | 1.0.3 | CC0-1.0 | `compatible` | Con ventana, todos juntos | **Funciona**: 12 ítems y 24 recetas; `/give`, `/recipe give` y `/clear` pasan |
+| Craft Infested Blocks | 1.0.0 | MIT | `compatible` | Con ventana, todos juntos | **Funciona**: 7 recetas y 7 advancements (depende de `fabric-resource-loader-v0`, expuesto por FerroLoom) |
+| Unobtainable Blocks | 1.4.0+mc26.3 | MIT | `compatible` | Con ventana, todos juntos | **Funciona**: 7 ítems `BlockItem` de bloques vanilla que colocan su bloque |
+| Stacked Blocks | 26.09.15-26.3-fabric | MIT | `parcial` | Con ventana, todos juntos | **Contenido funcional**: 56 bloques, recetas, sonidos de 26.3 y pestaña creativa propia; quedan fuera dos archivos del namespace `minecraft` (`lead`) |
+| Simple Playtime Command | 1.1.0+mc26.3 | MIT | `parcial` | Solo headless (instancia temporal); no estuvo en la instancia con ventana | **Comando registrado, ejecución falla**: su handler necesita un jugador real (`HANDLER_FAILED`) |
+| Mods de ejemplo de FerroLoom (`ferroloom-example` y `ferroloom_content`) | 1.0.0 | GPL-3.0-only | — | Con ventana, todos juntos | `/floom hello <nombre>`, `Welcome, <jugador>!`, y ítems/bloques/varita de `ferroloom_content` |
+
+Los cuatro mods de contenido de la tabla también se volvieron a probar en ejecuciones
+`--headless` aisladas (PLAN §26.6). Los límites documentados explican los dos
+resultados parciales: los comandos no tienen contexto real de
+jugador/servidor/mundo y los recursos del namespace `minecraft` fuera de tags no se
+copian.
 
 ## Versión 0.1: alcance y límites
 
