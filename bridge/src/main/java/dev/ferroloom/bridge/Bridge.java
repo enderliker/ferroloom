@@ -387,6 +387,22 @@ final class Bridge {
                 creativeTabs.add(entry.getKey(), tabItems);
             }
             content.add("creativeTabItems", creativeTabs);
+            JsonArray customCreativeTabs = new JsonArray();
+            for (CreativeTabRegistration registration : collection.creativeTabs) {
+                JsonObject tab = new JsonObject();
+                tab.addProperty("id", registration.id);
+                tab.addProperty("title", registration.title);
+                if (registration.icon != null) {
+                    tab.addProperty("icon", registration.icon);
+                }
+                JsonArray tabItems = new JsonArray();
+                for (String itemId : registration.items) {
+                    tabItems.add(itemId);
+                }
+                tab.add("items", tabItems);
+                customCreativeTabs.add(tab);
+            }
+            content.add("creativeTabs", customCreativeTabs);
 
             JsonObject modObject = new JsonObject();
             modObject.addProperty("id", metadata.getId());

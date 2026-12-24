@@ -7,6 +7,7 @@ import com.mojang.brigadier.tree.CommandNode;
 import dev.ferroloom.bridge.BlockRegistration;
 import dev.ferroloom.bridge.ContentCollection;
 import dev.ferroloom.bridge.ContentRegistration;
+import dev.ferroloom.bridge.CreativeTabRegistration;
 import dev.ferroloom.bridge.FabricCommandBridge;
 import dev.ferroloom.bridge.FabricContentBridge;
 import dev.ferroloom.bridge.ItemUseOutcome;
@@ -21,6 +22,7 @@ import net.minecraft.SharedConstants;
 import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.core.Holder;
 import net.minecraft.core.HolderGetter;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.HolderOwner;
@@ -62,6 +64,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -279,51 +282,172 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                 });
     }
 
+    private static Map<SoundType, String> soundBlockIds;
+
+    private static Map<SoundType, String> soundBlockIds() {
+        Map<SoundType, String> map = soundBlockIds;
+        if (map != null) {
+            return map;
+        }
+        map = new LinkedHashMap<>();
+        map.put(SoundType.EMPTY, "minecraft:water");
+        map.put(SoundType.WOOD, "minecraft:oak_planks");
+        map.put(SoundType.GRAVEL, "minecraft:gravel");
+        map.put(SoundType.GRASS, "minecraft:grass_block");
+        map.put(SoundType.LILY_PAD, "minecraft:lily_pad");
+        map.put(SoundType.STONE, "minecraft:stone");
+        map.put(SoundType.METAL, "minecraft:gold_block");
+        map.put(SoundType.GLASS, "minecraft:glass");
+        map.put(SoundType.WOOL, "minecraft:white_wool");
+        map.put(SoundType.SAND, "minecraft:sand");
+        map.put(SoundType.SNOW, "minecraft:snow_block");
+        map.put(SoundType.POWDER_SNOW, "minecraft:powder_snow");
+        map.put(SoundType.LADDER, "minecraft:ladder");
+        map.put(SoundType.ANVIL, "minecraft:anvil");
+        map.put(SoundType.SLIME_BLOCK, "minecraft:slime_block");
+        map.put(SoundType.HONEY_BLOCK, "minecraft:honey_block");
+        map.put(SoundType.WET_GRASS, "minecraft:seagrass");
+        map.put(SoundType.CORAL_BLOCK, "minecraft:tube_coral_block");
+        map.put(SoundType.BAMBOO, "minecraft:bamboo");
+        map.put(SoundType.BAMBOO_SAPLING, "minecraft:bamboo_sapling");
+        map.put(SoundType.SCAFFOLDING, "minecraft:scaffolding");
+        map.put(SoundType.SWEET_BERRY_BUSH, "minecraft:sweet_berry_bush");
+        map.put(SoundType.CROP, "minecraft:wheat");
+        map.put(SoundType.HARD_CROP, "minecraft:melon_stem");
+        map.put(SoundType.VINE, "minecraft:vine");
+        map.put(SoundType.NETHER_WART, "minecraft:nether_wart");
+        map.put(SoundType.LANTERN, "minecraft:lantern");
+        map.put(SoundType.STEM, "minecraft:crimson_stem");
+        map.put(SoundType.NYLIUM, "minecraft:crimson_nylium");
+        map.put(SoundType.FUNGUS, "minecraft:crimson_fungus");
+        map.put(SoundType.ROOTS, "minecraft:crimson_roots");
+        map.put(SoundType.SHROOMLIGHT, "minecraft:shroomlight");
+        map.put(SoundType.WEEPING_VINES, "minecraft:weeping_vines");
+        map.put(SoundType.TWISTING_VINES, "minecraft:twisting_vines");
+        map.put(SoundType.SOUL_SAND, "minecraft:soul_sand");
+        map.put(SoundType.SOUL_SOIL, "minecraft:soul_soil");
+        map.put(SoundType.BASALT, "minecraft:basalt");
+        map.put(SoundType.WART_BLOCK, "minecraft:nether_wart_block");
+        map.put(SoundType.NETHERRACK, "minecraft:netherrack");
+        map.put(SoundType.NETHER_BRICKS, "minecraft:nether_bricks");
+        map.put(SoundType.NETHER_SPROUTS, "minecraft:nether_sprouts");
+        map.put(SoundType.NETHER_ORE, "minecraft:nether_quartz_ore");
+        map.put(SoundType.BONE_BLOCK, "minecraft:bone_block");
+        map.put(SoundType.NETHERITE_BLOCK, "minecraft:netherite_block");
+        map.put(SoundType.ANCIENT_DEBRIS, "minecraft:ancient_debris");
+        map.put(SoundType.LODESTONE, "minecraft:lodestone");
+        map.put(SoundType.CHAIN, "minecraft:iron_chain");
+        map.put(SoundType.NETHER_GOLD_ORE, "minecraft:nether_gold_ore");
+        map.put(SoundType.GILDED_BLACKSTONE, "minecraft:gilded_blackstone");
+        map.put(SoundType.CANDLE, "minecraft:candle");
+        map.put(SoundType.AMETHYST, "minecraft:amethyst_block");
+        map.put(SoundType.AMETHYST_CLUSTER, "minecraft:amethyst_cluster");
+        map.put(SoundType.SMALL_AMETHYST_BUD, "minecraft:small_amethyst_bud");
+        map.put(SoundType.MEDIUM_AMETHYST_BUD, "minecraft:large_amethyst_bud");
+        map.put(SoundType.LARGE_AMETHYST_BUD, "minecraft:medium_amethyst_bud");
+        map.put(SoundType.TUFF, "minecraft:tuff");
+        map.put(SoundType.TUFF_BRICKS, "minecraft:tuff_bricks");
+        map.put(SoundType.POLISHED_TUFF, "minecraft:polished_tuff");
+        map.put(SoundType.CALCITE, "minecraft:calcite");
+        map.put(SoundType.DRIPSTONE_BLOCK, "minecraft:dripstone_block");
+        map.put(SoundType.POINTED_DRIPSTONE, "minecraft:pointed_dripstone");
+        map.put(SoundType.COPPER, "minecraft:copper_block");
+        map.put(SoundType.COPPER_BULB, "minecraft:copper_bulb");
+        map.put(SoundType.COPPER_GRATE, "minecraft:copper_grate");
+        map.put(SoundType.COPPER_GOLEM_STATUE, "minecraft:copper_golem_statue");
+        map.put(SoundType.CAVE_VINES, "minecraft:cave_vines");
+        map.put(SoundType.SPORE_BLOSSOM, "minecraft:spore_blossom");
+        map.put(SoundType.CACTUS_FLOWER, "minecraft:cactus_flower");
+        map.put(SoundType.AZALEA, "minecraft:azalea");
+        map.put(SoundType.FLOWERING_AZALEA, "minecraft:flowering_azalea");
+        map.put(SoundType.MOSS_CARPET, "minecraft:moss_carpet");
+        map.put(SoundType.PINK_PETALS, "minecraft:pink_petals");
+        map.put(SoundType.LEAF_LITTER, "minecraft:leaf_litter");
+        map.put(SoundType.MOSS, "minecraft:moss_block");
+        map.put(SoundType.BIG_DRIPLEAF, "minecraft:big_dripleaf");
+        map.put(SoundType.SMALL_DRIPLEAF, "minecraft:small_dripleaf");
+        map.put(SoundType.ROOTED_DIRT, "minecraft:rooted_dirt");
+        map.put(SoundType.HANGING_ROOTS, "minecraft:hanging_roots");
+        map.put(SoundType.AZALEA_LEAVES, "minecraft:azalea_leaves");
+        map.put(SoundType.SCULK_SENSOR, "minecraft:sculk_sensor");
+        map.put(SoundType.SCULK_CATALYST, "minecraft:sculk_catalyst");
+        map.put(SoundType.SCULK, "minecraft:sculk");
+        map.put(SoundType.SCULK_VEIN, "minecraft:sculk_vein");
+        map.put(SoundType.SCULK_SHRIEKER, "minecraft:sculk_shrieker");
+        map.put(SoundType.GLOW_LICHEN, "minecraft:glow_lichen");
+        map.put(SoundType.DEEPSLATE, "minecraft:deepslate");
+        map.put(SoundType.DEEPSLATE_BRICKS, "minecraft:deepslate_bricks");
+        map.put(SoundType.DEEPSLATE_TILES, "minecraft:deepslate_tiles");
+        map.put(SoundType.POLISHED_DEEPSLATE, "minecraft:polished_deepslate");
+        map.put(SoundType.FROGLIGHT, "minecraft:ochre_froglight");
+        map.put(SoundType.FROGSPAWN, "minecraft:frogspawn");
+        map.put(SoundType.MANGROVE_ROOTS, "minecraft:mangrove_roots");
+        map.put(SoundType.MUDDY_MANGROVE_ROOTS, "minecraft:muddy_mangrove_roots");
+        map.put(SoundType.MUD, "minecraft:mud");
+        map.put(SoundType.MUD_BRICKS, "minecraft:mud_bricks");
+        map.put(SoundType.PACKED_MUD, "minecraft:packed_mud");
+        map.put(SoundType.HANGING_SIGN, "minecraft:oak_hanging_sign");
+        map.put(SoundType.NETHER_WOOD_HANGING_SIGN, "minecraft:crimson_hanging_sign");
+        map.put(SoundType.BAMBOO_WOOD_HANGING_SIGN, "minecraft:bamboo_hanging_sign");
+        map.put(SoundType.BAMBOO_WOOD, "minecraft:bamboo_planks");
+        map.put(SoundType.NETHER_WOOD, "minecraft:crimson_planks");
+        map.put(SoundType.CHERRY_WOOD, "minecraft:cherry_planks");
+        map.put(SoundType.CHERRY_SAPLING, "minecraft:cherry_sapling");
+        map.put(SoundType.CHERRY_LEAVES, "minecraft:cherry_leaves");
+        map.put(SoundType.CHERRY_WOOD_HANGING_SIGN, "minecraft:cherry_hanging_sign");
+        map.put(SoundType.CHISELED_BOOKSHELF, "minecraft:chiseled_bookshelf");
+        map.put(SoundType.SHELF, "minecraft:oak_shelf");
+        map.put(SoundType.SUSPICIOUS_SAND, "minecraft:suspicious_sand");
+        map.put(SoundType.SUSPICIOUS_GRAVEL, "minecraft:suspicious_gravel");
+        map.put(SoundType.DECORATED_POT, "minecraft:decorated_pot");
+        map.put(SoundType.DECORATED_POT_CRACKED, "minecraft:decorated_pot");
+        map.put(SoundType.TRIAL_SPAWNER, "minecraft:trial_spawner");
+        map.put(SoundType.SPONGE, "minecraft:sponge");
+        map.put(SoundType.WET_SPONGE, "minecraft:wet_sponge");
+        map.put(SoundType.VAULT, "minecraft:vault");
+        map.put(SoundType.CREAKING_HEART, "minecraft:creaking_heart");
+        map.put(SoundType.HEAVY_CORE, "minecraft:heavy_core");
+        map.put(SoundType.COBWEB, "minecraft:cobweb");
+        map.put(SoundType.SPAWNER, "minecraft:spawner");
+        map.put(SoundType.RESIN, "minecraft:resin_block");
+        map.put(SoundType.RESIN_BRICKS, "minecraft:resin_bricks");
+        map.put(SoundType.IRON, "minecraft:iron_block");
+        map.put(SoundType.DRIED_GHAST, "minecraft:dried_ghast");
+        map.put(SoundType.SULFUR, "minecraft:sulfur");
+        map.put(SoundType.POTENT_SULFUR, "minecraft:potent_sulfur");
+        map.put(SoundType.SULFUR_SPIKE, "minecraft:sulfur_spike");
+        map.put(SoundType.CINNABAR, "minecraft:cinnabar");
+        map.put(SoundType.SHELF_MUSHROOM, "minecraft:shelf_mushroom");
+        map.put(SoundType.POPLAR_LEAVES, "minecraft:red_poplar_leaves");
+        map.put(SoundType.STRAW_BED, "minecraft:straw_bed");
+        map.put(SoundType.RED_SHRUB, "minecraft:red_shrub");
+
+        soundBlockIds = map;
+        return map;
+    }
+
+    private static boolean sameSound(SoundType a, SoundType b) {
+        return a.getVolume() == b.getVolume()
+                && a.getPitch() == b.getPitch()
+                && Objects.equals(a.getBreakSound(), b.getBreakSound())
+                && Objects.equals(a.getStepSound(), b.getStepSound())
+                && Objects.equals(a.getPlaceSound(), b.getPlaceSound())
+                && Objects.equals(a.getHitSound(), b.getHitSound())
+                && Objects.equals(a.getFallSound(), b.getFallSound());
+    }
+
     private static String soundBlockId(SoundType sound) {
-        if (sound == SoundType.STONE) {
-            return "minecraft:stone";
+        Map<SoundType, String> ids = soundBlockIds();
+        String mapped = ids.get(sound);
+        if (mapped != null) {
+            return mapped;
         }
-        if (sound == SoundType.WOOD) {
-            return "minecraft:oak_planks";
-        }
-        if (sound == SoundType.GRAVEL) {
-            return "minecraft:gravel";
-        }
-        if (sound == SoundType.GRASS) {
-            return "minecraft:grass_block";
-        }
-        if (sound == SoundType.SAND) {
-            return "minecraft:sand";
-        }
-        if (sound == SoundType.METAL) {
-            return "minecraft:iron_block";
-        }
-        if (sound == SoundType.GLASS) {
-            return "minecraft:glass";
-        }
-        if (sound == SoundType.WOOL) {
-            return "minecraft:white_wool";
-        }
-        if (sound == SoundType.SNOW) {
-            return "minecraft:snow_block";
-        }
-        if (sound == SoundType.DEEPSLATE) {
-            return "minecraft:deepslate";
-        }
-        if (sound == SoundType.NETHERRACK) {
-            return "minecraft:netherrack";
-        }
-        if (sound == SoundType.NETHER_BRICKS) {
-            return "minecraft:nether_bricks";
-        }
-        if (sound == SoundType.TUFF) {
-            return "minecraft:tuff";
-        }
-        if (sound == SoundType.CALCITE) {
-            return "minecraft:calcite";
-        }
-        if (sound == SoundType.COPPER) {
-            return "minecraft:copper_block";
+        // Custom SoundType instances built from the same events as a vanilla sound
+        // are represented by that vanilla block's sound too.
+        for (Map.Entry<SoundType, String> entry : ids.entrySet()) {
+            if (sameSound(entry.getKey(), sound)) {
+                return entry.getValue();
+            }
         }
         return null;
     }
@@ -518,7 +642,9 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
     private static void collectUnsupportedRegistries(
             Collection<String> namespaces, ContentCollection result) {
         for (Registry<?> registry : BuiltInRegistries.REGISTRY) {
-            if (registry == BuiltInRegistries.ITEM || registry == BuiltInRegistries.BLOCK) {
+            if (registry == BuiltInRegistries.ITEM
+                    || registry == BuiltInRegistries.BLOCK
+                    || registry == BuiltInRegistries.CREATIVE_MODE_TAB) {
                 continue;
             }
             String registryId = registry.key().identifier().toString();
@@ -599,6 +725,38 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
         };
     }
 
+    @SuppressWarnings("unchecked")
+    private static List<Map.Entry<ResourceKey<CreativeModeTab>, CreativeModeTab>> registeredTabs() {
+        List<Map.Entry<ResourceKey<CreativeModeTab>, CreativeModeTab>> tabs = new ArrayList<>();
+        if (BuiltInRegistries.CREATIVE_MODE_TAB instanceof MappedRegistry<?> mapped) {
+            try {
+                Field byValueField = MappedRegistry.class.getDeclaredField("byValue");
+                byValueField.setAccessible(true);
+                Map<Object, Object> byValue = (Map<Object, Object>) byValueField.get(mapped);
+                for (Map.Entry<Object, Object> entry : byValue.entrySet()) {
+                    if (!(entry.getKey() instanceof CreativeModeTab tab)
+                            || !(entry.getValue() instanceof Holder.Reference<?> holder)) {
+                        continue;
+                    }
+                    ResourceKey<?> key = holder.key();
+                    if (key != null) {
+                        tabs.add(Map.entry((ResourceKey<CreativeModeTab>) key, tab));
+                    }
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Cannot read creative mode tab registry values", e);
+            }
+        } else {
+            for (Map.Entry<ResourceKey<CreativeModeTab>, CreativeModeTab> entry
+                    : BuiltInRegistries.CREATIVE_MODE_TAB.entrySet()) {
+                tabs.add(entry);
+            }
+        }
+        tabs.sort((a, b) -> a.getKey().identifier().toString()
+                .compareTo(b.getKey().identifier().toString()));
+        return tabs;
+    }
+
     private static void captureCreativeTabs(Collection<String> namespaces, ContentCollection result) {
         Set<ResourceKey<CreativeModeTab>> keys = new LinkedHashSet<>();
         keys.addAll(BuiltInRegistries.CREATIVE_MODE_TAB.registryKeySet());
@@ -628,6 +786,36 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
             if (!ids.isEmpty()) {
                 result.creativeTabItems.put(key.identifier().toString(), new ArrayList<>(ids));
             }
+        }
+        for (Map.Entry<ResourceKey<CreativeModeTab>, CreativeModeTab> entry : registeredTabs()) {
+            Identifier id = entry.getKey().identifier();
+            if (!namespaces.contains(id.getNamespace())) {
+                continue;
+            }
+            CreativeModeTab tab = entry.getValue();
+            tab.buildContents(parameters);
+            List<String> tabItems = new ArrayList<>();
+            for (ItemStack stack : tab.getDisplayItems()) {
+                if (stack == null || stack.isEmpty()) {
+                    continue;
+                }
+                Identifier itemId = BuiltInRegistries.ITEM.getKey(stack.getItem());
+                if (itemId != null) {
+                    tabItems.add(itemId.toString());
+                }
+            }
+            CreativeTabRegistration registration = new CreativeTabRegistration();
+            registration.id = id.toString();
+            registration.title = tab.getDisplayName().getString();
+            ItemStack icon = tab.getIconItem();
+            Identifier iconId = icon == null || icon.isEmpty()
+                    ? null
+                    : BuiltInRegistries.ITEM.getKey(icon.getItem());
+            if (iconId != null) {
+                registration.icon = iconId.toString();
+            }
+            registration.items = tabItems;
+            result.creativeTabs.add(registration);
         }
     }
 }

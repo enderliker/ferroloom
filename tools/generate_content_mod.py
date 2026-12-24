@@ -190,6 +190,22 @@ def _block_declaration(block: dict) -> dict:
     return declaration
 
 
+def _collect_translations(files: dict[str, bytes]) -> dict[str, str]:
+    translations: dict[str, str] = {}
+    for name, data in sorted(files.items()):
+        if not (name.startswith("assets/") and name.endswith("/lang/en_us.json")):
+            continue
+        try:
+            parsed = json.loads(data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if isinstance(parsed, dict):
+            for key, value in parsed.items():
+                if isinstance(key, str) and isinstance(value, str):
+                    translations.setdefault(key, value)
+    return translations
+
+
 def _manifest_text(meta: dict, extra_namespaces: list[str]) -> str:
     lines = [
         f"id = {json.dumps(meta['id'])}",
@@ -348,13 +364,59 @@ def generate_content_mod(
     created_ids.extend(
         block["id"] for block in declared_blocks if block.get("hasBlockItem") is not False
     )
-    if created_ids:
+    translations = _collect_translations(files)
+    covered_ids: set[str] = set()
+    custom_tab_count = 0
+    custom_tabs = content_report.get("creativeTabs") or []
+    if isinstance(custom_tabs, list):
+        for tab in custom_tabs:
+            if not isinstance(tab, dict):
+                continue
+            tab_id = tab.get("id")
+            if not isinstance(tab_id, str) or ":" not in tab_id:
+                continue
+            tab_namespace, tab_path = tab_id.split(":", 1)
+            if tab_namespace not in namespaces:
+                continue
+            if not HORIZON_ID.match(tab_namespace) or not re.fullmatch(
+                r"[a-z0-9_./-]+", tab_path
+            ):
+                continue
+            if any(part in ("", ".", "..") for part in tab_path.split("/")):
+                continue
+            tab_items = [
+                item_id
+                for item_id in (tab.get("items") or [])
+                if isinstance(item_id, str) and item_id
+            ]
+            title = tab.get("title")
+            if not isinstance(title, str) or not title:
+                title = metadata.get("name", metadata["id"])
+            title = translations.get(title, title)
+            icon = tab.get("icon")
+            if not isinstance(icon, str) or not icon:
+                icon = tab_items[0] if tab_items else (created_ids[0] if created_ids else None)
+            if not icon:
+                continue
+            declaration = {"title": title, "icon": icon, "items": tab_items}
+            files[f"data/{tab_namespace}/horizon/creative_tab/{tab_path}.json"] = (
+                json.dumps(declaration, ensure_ascii=False, indent=2) + "\n"
+            ).encode("utf-8")
+            covered_ids.update(tab_items)
+            custom_tab_count += 1
+
+    leftover_ids = [item_id for item_id in created_ids if item_id not in covered_ids]
+    if created_ids and (custom_tab_count == 0 or leftover_ids):
+        tab_items = created_ids if custom_tab_count == 0 else leftover_ids
+        tab_path = "items"
+        if f"data/{metadata['id']}/horizon/creative_tab/{tab_path}.json" in files:
+            tab_path = "_items"
         creative_tab = {
             "title": metadata.get("name", metadata["id"]),
-            "icon": created_ids[0],
-            "items": created_ids,
+            "icon": tab_items[0],
+            "items": tab_items,
         }
-        files[f"data/{metadata['id']}/horizon/creative_tab/items.json"] = (
+        files[f"data/{metadata['id']}/horizon/creative_tab/{tab_path}.json"] = (
             json.dumps(creative_tab, ensure_ascii=False, indent=2) + "\n"
         ).encode("utf-8")
 

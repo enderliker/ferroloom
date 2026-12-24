@@ -468,8 +468,13 @@ def classify_external_class(name: str) -> tuple[str, str] | None:
                 "ItemStack",
                 "CreativeModeTab",
                 "CreativeModeTab$Builder",
+                "CreativeModeTab$DisplayItemsGenerator",
+                "CreativeModeTab$ItemDisplayBuilder",
                 "CreativeModeTab$ItemDisplayParameters",
                 "CreativeModeTab$Output",
+                "CreativeModeTab$Row",
+                "CreativeModeTab$TabVisibility",
+                "CreativeModeTab$Type",
                 "Rarity",
                 "Items",
                 "ItemCooldowns",
@@ -1050,9 +1055,10 @@ def analyze_jar(path: Path) -> Analysis:
         }
         for owner, member, descriptor in sorted(field_refs_all):
             if owner == "net/minecraft/core/registries/BuiltInRegistries":
-                if member not in {"ITEM", "BLOCK"}:
+                if member not in {"ITEM", "BLOCK", "CREATIVE_MODE_TAB"}:
                     analysis.block(
-                        f"usa BuiltInRegistries.{member}; solo los registros ITEM y BLOCK son representables"
+                        f"usa BuiltInRegistries.{member}; solo los registros ITEM, BLOCK y "
+                        "CREATIVE_MODE_TAB son representables"
                     )
             elif owner == "net/minecraft/core/registries/Registries":
                 result = _classify_registry_key(member)
@@ -1146,6 +1152,15 @@ def analyze_jar(path: Path) -> Analysis:
         )
         if supported_items_or_blocks:
             analysis.support("registro de contenido mediante BuiltInRegistries.ITEM/BLOCK")
+        if any(
+            owner == "net/minecraft/core/registries/BuiltInRegistries"
+            and member == "CREATIVE_MODE_TAB"
+            for owner, member, _ in field_refs_all
+        ):
+            analysis.support(
+                "pestaña creativa propia registrada en BuiltInRegistries.CREATIVE_MODE_TAB "
+                "(se genera una pestaña del mod)"
+            )
         if any("CommandRegistrationCallback" in ref for ref in class_refs_all) or any(
             owner.endswith("CommandRegistrationCallback") for owner, _, _ in method_refs_all
         ):

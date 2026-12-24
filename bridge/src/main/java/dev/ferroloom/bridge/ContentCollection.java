@@ -14,4 +14,5 @@ public final class ContentCollection {
     public List<String> omittedBlocks = new ArrayList<>();
     public Map<String, List<String>> unsupportedRegistries = new LinkedHashMap<>();
     public Map<String, List<String>> creativeTabItems = new LinkedHashMap<>();
+    public List<CreativeTabRegistration> creativeTabs = new ArrayList<>();
 }
