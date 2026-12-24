@@ -335,9 +335,6 @@ def generate_content_mod(
             json.dumps(declaration, ensure_ascii=False, indent=2) + "\n"
         ).encode("utf-8")
 
-    if not items and not declared_blocks and not files:
-        return None
-
     if not HORIZON_ID.match(metadata["id"]):
         raise RuntimeError(
             f"Fabric mod id {metadata['id']!r} is not a valid Horizon id ([a-z0-9_]); "
@@ -358,9 +355,37 @@ def generate_content_mod(
             json.dumps(creative_tab, ensure_ascii=False, indent=2) + "\n"
         ).encode("utf-8")
 
-    omitted_ids = set(content_report.get("omittedItems") or [])
-    omitted_ids.update(content_report.get("omittedBlocks") or [])
+    omitted_blocks = sorted(set(content_report.get("omittedBlocks") or []))
+    omitted_items = sorted(set(content_report.get("omittedItems") or []))
+    omitted_ids = set(omitted_blocks) | set(omitted_items)
     _validate_omitted_references(metadata, files, content_report, omitted_ids)
+    if omitted_ids:
+        details = [f"block {block_id}" for block_id in omitted_blocks]
+        details.extend(f"item {item_id}" for item_id in omitted_items)
+        raise RuntimeError(
+            f"mod {metadata['id']} registers content Horizon cannot represent; "
+            "refusing partial package: " + "; ".join(details)
+        )
+
+    unsupported = content_report.get("unsupportedRegistries") or {}
+    if isinstance(unsupported, dict):
+        unsupported_details = []
+        for registry_id, ids in sorted(unsupported.items()):
+            if not isinstance(ids, list):
+                continue
+            clean_ids = sorted(str(item_id) for item_id in ids)
+            if clean_ids:
+                unsupported_details.append(
+                    f"{registry_id} [{', '.join(clean_ids)}]"
+                )
+        if unsupported_details:
+            raise RuntimeError(
+                f"mod {metadata['id']} registers content Horizon cannot represent; "
+                "refusing partial package: " + "; ".join(unsupported_details)
+            )
+
+    if not items and not declared_blocks and not files:
+        return None
 
     manifest = _manifest_text(metadata, extra_namespaces)
     out_dir = out_dir.resolve()

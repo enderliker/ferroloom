@@ -86,13 +86,26 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
         Bootstrap.bootStrap();
         // Fabric API's registry-sync Mixin delays freezing built-in registries until
         // after mod initialization. Without Mixin, reopen them explicitly so mods can
-        // register items/blocks as they normally do in onInitialize.
+        // register items/blocks as they normally do in onInitialize. Only registries
+        // originally created with intrusive holders get a fresh holder map; for normal
+        // registries (potions, menus, ...) the field must stay null so register() takes
+        // the normal byKey holder path.
         for (Registry<?> registry : BuiltInRegistries.REGISTRY) {
             if (registry instanceof MappedRegistry<?> mapped) {
                 setIntrusiveField(mapped, "frozen", false);
-                setIntrusiveField(mapped, "unregisteredIntrusiveHolders", new IdentityHashMap<>());
+                if (usesIntrusiveHolders(registry)) {
+                    setIntrusiveField(mapped, "unregisteredIntrusiveHolders", new IdentityHashMap<>());
+                }
             }
         }
+    }
+
+    private static boolean usesIntrusiveHolders(Registry<?> registry) {
+        return registry == BuiltInRegistries.FLUID
+                || registry == BuiltInRegistries.BLOCK
+                || registry == BuiltInRegistries.ENTITY_TYPE
+                || registry == BuiltInRegistries.ITEM
+                || registry == BuiltInRegistries.BLOCK_ENTITY_TYPE;
     }
 
     private static void setIntrusiveField(MappedRegistry<?> registry, String name, Object value) {
@@ -485,7 +498,27 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                     stack.getRarity().name().toLowerCase(Locale.ROOT)));
         }
         captureCreativeTabs(namespaces, result);
+        collectUnsupportedRegistries(namespaces, result);
         return result;
+    }
+
+    private static void collectUnsupportedRegistries(
+            Collection<String> namespaces, ContentCollection result) {
+        for (Registry<?> registry : BuiltInRegistries.REGISTRY) {
+            if (registry == BuiltInRegistries.ITEM || registry == BuiltInRegistries.BLOCK) {
+                continue;
+            }
+            String registryId = registry.key().identifier().toString();
+            for (ResourceKey<?> key : registry.registryKeySet()) {
+                Identifier id = key.identifier();
+                if (!namespaces.contains(id.getNamespace())) {
+                    continue;
+                }
+                result.unsupportedRegistries
+                        .computeIfAbsent(registryId, ignored -> new ArrayList<>())
+                        .add(id.toString());
+            }
+        }
     }
 
     @Override

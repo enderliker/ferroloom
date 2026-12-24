@@ -3184,3 +3184,104 @@ Los dos fallos restantes de la sección 22 (`adventurerscookbook:vitality_potion
    futuro se necesita soportar tags dinámicos, habría que revisar además
    `frozenTags`/`allTags` tras añadir entradas, pero para el error actual la causa y el
    cambio mínimo están acotados al mapa intrusivo.
+
+La propuesta se implementó en la sección 24.
+
+## 24. Tarea 17: reapertura selectiva de registros, rechazo de registros no representables y siguiente fallo de los 3 mods
+
+Fecha: 2026-12-24. Se implementó la propuesta de la sección 23.3 (solo la reapertura
+selectiva de `unregisteredIntrusiveHolders` en el adaptador, sin tocar el jar de
+Minecraft), se añadieron pruebas de registro de poción y menú propios junto con ítems y
+bloques, y se añadió el rechazo explícito de registros que Horizon no puede representar
+para que no se pierdan en silencio.
+
+### 24.1 Implementación
+
+- **`FabricCommandAdapter.bootstrap`**: al desbloquear los `MappedRegistry` de
+  `BuiltInRegistries`, se restaura `unregisteredIntrusiveHolders = new
+  IdentityHashMap<>()` únicamente en los registros que usan holders intrusivos
+  (`FLUID`, `BLOCK`, `ENTITY_TYPE`, `ITEM`, `BLOCK_ENTITY_TYPE`, vía
+  `usesIntrusiveHolders`). En `POTION`, `MENU` y el resto de registros no intrusivos el
+  campo queda `null`, de modo que `MappedRegistry.register` sigue la vía normal
+  `byKey.computeIfAbsent` en lugar de buscar un holder intrusivo inexistente. Los
+  constructores de `Item`/`Block` siguen teniendo su mapa intrusivo y registrando
+  ítems/bloques como antes.
+- **Registros no representables**:
+  - `ContentCollection` añade `unsupportedRegistries` (`Map<String, List<String>>`).
+  - `FabricCommandAdapter.collectUnsupportedRegistries` recorre todas las registries de
+    `BuiltInRegistries.REGISTRY` salvo `ITEM` y `BLOCK` y anota las entradas cuyo
+    namespace pertenece al mod (p. ej. `minecraft:potion`,
+    `minecraft:menu`, `minecraft:block_entity_type`, `minecraft:entity_type`,
+    `minecraft:recipe_serializer`, `minecraft:recipe_type`, etc.).
+  - `Bridge.writeContentReport` escribe `unsupportedRegistries` en el content report.
+  - `tools/generate_content_mod.py` rechaza antes de escribir árbol/`.hmod` si hay
+    `omittedItems`/`omittedBlocks` no referenciados (los referenciados ya se rechazan
+    con el mensaje de la sección 23) o si `unsupportedRegistries` no está vacío, con un
+    mensaje `mod <id> registers content Horizon cannot represent; refusing partial
+    package: ...` que lista registro y ids. Así ningún registro no representable se
+    pierde en silencio y no se instala una versión a medias. El rechazo de un bloque
+    omitido no referenciado también sustituye al antiguo `None` con warning del fixture
+    `unsupported-block`, que ahora se espera como error claro.
+
+### 24.2 Pruebas añadidas y ejecutadas
+
+- **Fixture `tests/fixtures/registry-kinds` (`ferroloom_regtest`)** y
+  `tools/test_registry_registration.py`:
+  - Registra un ítem (`reg_item`), un bloque simple + BlockItem (`reg_block`), una
+    poción con `Registry.registerForHolder(BuiltInRegistries.POTION, ...)` y un menú
+    con `new MenuType<>(...)`/`Registry.register(BuiltInRegistries.MENU, ...)`; el
+    menú se compila contra un stub temporal de `MenuType` (como en el fixture de
+    access widener) y en runtime usa el constructor ya ensanchado por el class tweaker
+    de Fabric API.
+  - Verifica `entrypoint_ok`, el marcador `FERROLOOM_REGISTRY_OK` y el content report:
+    `items` contiene `reg_item`, `blocks` contiene `reg_block`, no hay
+    `omittedItems`/`omittedBlocks`, y `unsupportedRegistries` contiene
+    `minecraft:potion: [ferroloom_regtest:reg_potion]` y
+    `minecraft:menu: [ferroloom_regtest:reg_menu]`.
+  - `generate_content_mod` rechaza el jar con
+    `mod ferroloom_regtest registers content Horizon cannot represent; refusing partial
+    package: minecraft:menu [ferroloom_regtest:reg_menu]; minecraft:potion
+    [ferroloom_regtest:reg_potion]` y no deja `.hmod`.
+  - El test de contenido `test_content_generation.py` actualizado comprueba el rechazo
+    claro del fixture de bloque custom no representable; `test_omitted_references.py`
+    sigue pasando.
+- **Suite**: `test_bridge.py`, `test_real_api.py`, `test_item_use.py`,
+  `test_access_widener.py`, `test_content_generation.py`, `test_sync_content_mods.py`,
+  `test_omitted_references.py` y `test_registry_registration.py` pasan;
+  `cargo test --offline` (45 tests), `cargo fmt -- --check` y
+  `cargo clippy --offline --all-targets -- -D warnings` limpios.
+
+### 24.3 Nueva ejecución temporal de los 3 mods reales (siguiente fallo)
+
+Se volvió a ejecutar `tools/sync_content_mods.py` en una instancia temporal aislada
+por mod, con los mismos jars y SHA-256 de la sección 21. Los tres pasan ya el registro
+de pociones/menús o quedan en el siguiente punto real:
+
+- **Adventurer's CookBook 0.1.9**: el entrypoint `main` ahora termina en
+  `entrypoint_ok` (pasan `ModItems`, `ModBlocks`, `ModBlockEntities`, loot tables,
+  `ModPotions`, `ModScreenHandlerType`, `ModRecipes`). **Siguiente fallo**:
+  `CONTENT_REPORT_FAILED: java.lang.IllegalArgumentException: Cannot add empty stack`
+  al ejecutar `captureCreativeTabs`: el callback del mod
+  `ModBlocks.lambda$registerModBlocks$0` llama a `SEED_MAKER.asItem()` y
+  `Block.asItem()` devuelve `Items.AIR` (stack vacío) porque el `BlockItem` del mod no
+  está en `Item.BY_BLOCK`: en Fabric real lo rellena el tracker/mixin de
+  `fabric-registry-sync-v0`, que el bridge sin Mixin no ejecuta. No se llega a generar
+  `.hmod`; no es compatible. (Además, si se registrara, sus pociones/menús/block
+  entity/recetas custom serían rechazados por `unsupportedRegistries`.)
+- **The Copper Rail 0.9.12**: entrypoint OK, pero el sync lo rechaza por referencias a
+  contenido omitido: `tag .../mineable/pickaxe.json`, `tag .../rails.json`, `loot_table
+  .../copper_rail.json`, `recipe .../copper_rail.json` y ahora también la pestaña
+  creativa `minecraft:redstone_blocks` referencian el ítem/bloque omitido
+  `thecopperrail:copper_rail` (`0 generated ... 1 failed`). Sigue sin `.hmod`; no es
+  compatible.
+- **Copper Hopper 0.25.2+26.3**: pasa configuración, registro del menú, bloques/ítems,
+  block entity, vagoneta y el registro de la entidad; **siguiente fallo**:
+  `ENTRYPOINT_FAILED` / `ExceptionInInitializerError` causado por
+  `java.lang.UnsupportedOperationException` en
+  `com.google.common.collect.ImmutableMap.put` desde
+  `OxidizableBlocksRegistryImpl.registerNextStage` (Fabric API
+  `fabric-content-registries-v0`): intenta hacer mutable `WeatheringCopper.NEXT_BY_BLOCK`
+  mediante el mixin `WeatheringCopperMixin` de Fabric API, que el bridge sin Mixin no
+  aplica y el `Supplier` sigue devolviendo un `ImmutableMap`. No se generó `.hmod`
+  (`0 generated ... 1 failed`). Sigue pendiente Mixin/Fabric API Mixin para ese mapa y
+  el modelo de bloques personalizados.

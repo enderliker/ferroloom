@@ -365,6 +365,16 @@ final class Bridge {
                 omittedBlocks.add(id);
             }
             content.add("omittedBlocks", omittedBlocks);
+            JsonObject unsupportedRegistries = new JsonObject();
+            for (Map.Entry<String, List<String>> entry
+                    : collection.unsupportedRegistries.entrySet()) {
+                JsonArray ids = new JsonArray();
+                for (String id : entry.getValue()) {
+                    ids.add(id);
+                }
+                unsupportedRegistries.add(entry.getKey(), ids);
+            }
+            content.add("unsupportedRegistries", unsupportedRegistries);
             JsonObject creativeTabs = new JsonObject();
             for (Map.Entry<String, List<String>> entry : collection.creativeTabItems.entrySet()) {
                 JsonArray tabItems = new JsonArray();

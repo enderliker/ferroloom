@@ -131,12 +131,19 @@ def main() -> None:
         out = io.StringIO()
         err = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            result = generate_content_mod(bad_jar, tmp / "out")
-        assert result is None, result
+            try:
+                generate_content_mod(bad_jar, tmp / "out")
+            except RuntimeError as exc:
+                message = str(exc)
+            else:
+                raise AssertionError("unrepresentable block fixture unexpectedly generated content")
+        assert "registers content Horizon cannot represent" in message, message
+        assert "ferroloom_unsupported:custom_block" in message, message
         assert "WARNING" in err.getvalue(), err.getvalue()
         assert "CustomBlock" in err.getvalue(), err.getvalue()
         assert "not representable" in err.getvalue(), err.getvalue()
         assert "block skipped" in err.getvalue(), err.getvalue()
+        assert not (tmp / "out" / "ferroloom_unsupported.hmod").exists()
     print("Content generation test passed.")
 
 

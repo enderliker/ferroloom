@@ -141,6 +141,7 @@ python3 tools/test_bridge.py
 python3 tools/test_item_use.py
 python3 tools/test_access_widener.py
 python3 tools/test_omitted_references.py
+python3 tools/test_registry_registration.py
 cargo test
 cargo fmt -- --check
 cargo clippy --all-targets -- -D warnings
@@ -164,6 +165,9 @@ Resultados esperados:
 - `tools/test_omitted_references.py`: `Omitted reference validation test passed.`
   (fixture propio que referencia un bloque omitido en receta, tag, loot table y
   pestaña; comprueba el rechazo completo y que se conserva la versión anterior).
+- `tools/test_registry_registration.py`: `Registry kind registration test passed.`
+  (registra ítems, bloque, poción y menú propios; comprueba el registro sin
+  `Missing intrusive holder` y el rechazo claro de la poción/menú no representables).
 - `python3 tools/test_sync_content_mods.py`: prueba de la sincronización de contenido
   (requiere el jar local de Minecraft 26.3 y `cargo horizon-mod`).
 - `cargo test`: 45 tests pasan. Los tests de integración
