@@ -2729,3 +2729,196 @@ Límites fijados para el lote devuelto por una petición:
   servidor y los sincroniza a cliente en ticks posteriores. `right_click_item` sigue
   limitado a clics en el aire que caen al uso del ítem y a la lista de ítems con
   comportamiento fijada al arrancar el bridge.
+
+## 21. Prueba con 3 mods Fabric reales para 26.3 (sin implementar funciones nuevas)
+
+Fecha: 2026-12-23. Objetivo: elegir 3 mods Fabric reales, pequeños y de código abierto
+para Minecraft 26.3 que añadan ítems o bloques, descargarlos con SHA-256 a `build/`
+(gitignored), revisar su código y ejecutarlos solo en instancias temporales para anotar
+qué carga, qué falla y qué falta. No se implementaron funciones nuevas, no se cambió el
+pin de Horizon (`c666da0`) y no se tocaron instancias/mundos reales ni
+`ferroloom-test`. Los jars y el listado de checksums viven solo en `build/mods/` y no se
+versionan.
+
+### 21.1 Artefactos descargados y fuentes revisadas
+
+Verificados contra el SHA-512 de Modrinth y anotados con su SHA-256 en
+`build/mods/RESEARCH-26.3.sha256`:
+
+| Mod | Versión | Licencia | Jar / URL | SHA-256 | Fuente revisada |
+|---|---|---|---|---|---|
+| Adventurer's CookBook | 0.1.9 (`G1l3iiQT`, beta) | GPL-3.0-or-later (`GPLv3` en el jar) | `adventurers-cookbook-0.1.9.jar`, 240 748 B; https://cdn.modrinth.com/data/a97uR94V/versions/G1l3iiQT/adventurers-cookbook-0.1.9.jar | `cee849b0585bdd6f551d8f33e5384758760f3bee2e47574d2d083a4e4eb748b0` | https://github.com/bayhasoft/adventurers-cookbook, rama `production-26.3`, commit `0437f40384f4572eccad72c0633a71df015089a3` |
+| The Copper Rail | 0.9.12 (`FDBIayx9`) | MIT | `thecopperrail-0.9.12.jar`, 21 820 B; https://cdn.modrinth.com/data/P8zXItsV/versions/FDBIayx9/thecopperrail-0.9.12.jar | `2784c9161a01a1cfa6a759cece7a5976cb75bc11b7c597f28c7f8f4141e6bbf3` | https://github.com/iluha168/MCTheCopperRail, commit `f86794e1ff08c8cf6e13f2bb365d41dd873f169e` (0.9.12) |
+| Copper Hopper | 0.25.2+26.3 (`srILbFOk`) | MIT | `copperhopper-fabric-0.25.2+26.3.jar`, 58 014 B; https://cdn.modrinth.com/data/mTI5Xg5F/versions/srILbFOk/copperhopper-fabric-0.25.2%2B26.3.jar | `1c5f5e1b3a513e1b9f61ff241531a92ebb607f545fbce24be3dc405563e6acec` | https://github.com/pcal43/copper-hopper, tag `0.25.2+26.3`, commit `338b1d038c55c12b87b9d9dc7f1cb00d37bca37b` |
+
+Los tres declaran `environment: "*"`, `minecraft: ~26.3` (Copper Hopper `>=26.3`),
+`java >= 21/25`, entrypoint `main` y un `mixins` en `fabric.mod.json`. Adventurer's
+CookBook y The Copper Rail declaran además dependencia requerida de Fabric API; Copper
+Hopper importa APIs de Fabric pero no la declara en `depends`. Todos los jars incluyen
+solo su propio código y assets/data (no traen jars anidados de dependencias). Se
+revisaron las fuentes Java y los `fabric.mod.json`/mixins de los commits indicados.
+
+### 21.2 Qué hace cada mod (revisión de código)
+
+- **Adventurer's CookBook 0.1.9**: 36 ficheros Java. Registra 21 ítems
+  (`drinking_glass`, `juice`, 4 zumos, `fried_egg`, `frog_legs`, `frog_legs_cooked`,
+  `green_tomato`, `mango`, `rice`, `rice_bag`, `rice_seeds`, `rice_bowl`, `sushi`,
+  `tomato`, `tomato_seeds`, `corn`, `corn_seeds`, `ancient_fruit`, `ancient_seed`,
+  `mud_ball`), 5 bloques (cultivos `rice_crop`, `tomato_crop`, `corn_crop`,
+  `ancient_fruit_crop` y `seed_maker` con block entity + `ExtendedMenuType`/screen),
+  3 pociones de vitalidad, recetas propias (`SeedMakerRecipe`, `JuiceRecipe` con
+  `RecipeSerializer`/`RecipeType`), `LootTableEvents.MODIFY` para bloques/cofres/
+  entidades, `CreativeModeTabEvents`, componentes de comida/compostables/tooltips y
+  clases de ítem propias (`JuiceItem`, `DynamicJuiceItem`, `FoodBowlItem`,
+  `MudBallItem`). Tiene entrypoints `main`, `client` y `fabric-datagen`; su
+  `adventurerscookbook.mixins.json` declara la lista de mixins vacía. Incluye
+  21 modelos/definiciones de ítem, 6 blockstates, 30 recetas propias y datos de aldeanos.
+- **The Copper Rail 0.9.12**: 4 ficheros Java + 3 mixins. Registra un bloque
+  `thecopperrail:copper_rail` (`CopperRailBlock extends PoweredRailBlock`, con estado
+  `INVERTED` además de `SHAPE`/`POWERED`/`WATERLOGGED`, `getStateForPlacement` y
+  `getPushForce`), su `BlockItem`, lo inserta tras `ACTIVATOR_RAIL` con
+  `CreativeModeTabEvents` y modifica el loot de `ABANDONED_MINESHAFT` con
+  `LootTableEvents.MODIFY`. Los 3 mixins (`AbstractMinecartMixin`,
+  `OldMinecartBehaviorMixin`, `NewMinecartBehaviorMixin`, con MixinExtras) cambian la
+  dirección/velocidad de vagonetas sobre el raíl. Incluye blockstate, modelos,
+  texturas, receta, loot table, tags y traducciones en inglés/ruso.
+- **Copper Hopper 0.25.2+26.3**: 10 ficheros Java + 2 mixins. Registra 8 bloques
+  `CohoBlock extends HopperBlock implements WeatheringCopper` (cobre, expuesto,
+  desgastado, oxidado y sus 4 variantes enceradas), sus 8 `CohoItem`, un block entity
+  `CohoBlockEntity`/tipo con `FabricBlockEntityTypeBuilder`, un `MenuType`/screen
+  handler, una entidad de vagoneta (`CohoMinecartEntity`) y su ítem
+  (`CohoMinecartItem`); registra etapas de oxidación/wax con
+  `OxidizableBlocksRegistry` y eventos de pestaña creativa. Los mixins
+  (`HopperBlockEntityMixin`, `MinecartItemMixin`) implementan el filtrado/carga; crea y
+  lee `config/copperhopper.properties` (por defecto `weatheringEnabled=true`,
+  `redstoneStrengthIgnoresFilterItems=true`, lista de ids con NBT) en el cwd del
+  proceso. Incluye blockstates/modelos/texturas, 8 loot tables de bloque, 2 recetas y
+  traducciones en 10 idiomas.
+
+### 21.3 Ejecución en instancias temporales
+
+Se ejecutó el pipeline existente `tools/sync_content_mods.py --instance-dir <temp>` con
+el cwd dentro de un directorio temporal por mod, copiando solo su jar en
+`<temp>/fabric-mods/`. No se instaló nada en `ferroloom-test`, no se abrió el juego con
+ventana y no se modificó código del repo. En los tres casos el resultado fue
+`sync: 0 generated, 0 unchanged, 0 skipped, 0 removed, 1 failed`: no se escribió
+`content-state.json` de tipo generated, no se generó `.hmod`, no se creó
+`horizon-mods.txt` y no se llegó a una instancia de juego con contenido.
+
+- **Adventurer's CookBook 0.1.9**
+  - **Qué carga**: Fabric Loader descubre el mod y ejecuta el entrypoint `main`
+    (`AdventurersCookBook.onInitialize`); se cargan `ModItems`/`ModBlocks` y se ejecutan
+    las llamadas estáticas de registro de ítems/bloques (los ítems `BlockItem` de
+    cultivos disparan la inicialización de `ModBlocks`). El log muestra
+    `Registering Potions for adventurerscookbook`.
+  - **Qué falla**: `IllegalAccessError` en `ModItems.addItemsToItemGroup` (línea 134)
+    al acceder al campo privado `net.minecraft.world.item.CreativeModeTabs.FOOD_AND_DRINKS`.
+    El bridge responde `ENTRYPOINT_FAILED` y `sync_content_mods.py` marca el jar como
+    failed. Aunque las clases estáticas ya habían tocado los registros, el fallo de
+    entrypoint impide la fase de `collectContent`/content report y no se exporta nada.
+  - **Qué falta**: (1) aplicar los *access wideners/class tweakers* de Fabric API
+    (`fabric-creative-tab-api-v1.classtweaker` y
+    `fabric-transitive-access-wideners-v1.classtweaker`, que marcan
+    `CreativeModeTabs.FOOD_AND_DRINKS` como `transitive-accessible`) y los de cada mod;
+    (2) representar bloques personalizados con propiedades de estado (`CropBlock`,
+    `DoublePlantBlock`, etc.) y block entities (`seed_maker`, `FabricBlockEntityTypeBuilder`),
+    incluyendo block items de semillas; (3) exportar registros/eventos dinámicos:
+    `LootTableEvents.MODIFY`, `ModRecipes` (serializers/tipos propios), pociones
+    (`Registry.registerForHolder`), `ExtendedMenuType`/screen; (4) conservar
+    componentes/clases de ítem (comida, compostable, tooltip, `JuiceItem`,
+    `DynamicJuiceItem`, `FoodBowlItem`, `MudBallItem`) en lugar de sustituirlos por un
+    template genérico; (5) entrypoints `client`/`fabric-datagen` no se ejecutan (el
+    bridge solo corre `main`). El mixin config está vacío, así que Mixin no es su
+    bloqueo actual.
+- **The Copper Rail 0.9.12**
+  - **Qué carga**: Fabric Loader descubre el mod; la inicialización estática de
+    `TCRMod` registra el bloque `CopperRailBlock` y su `BlockItem` antes de entrar en
+    `onInitialize`.
+  - **Qué falla**: `IllegalAccessError` en `TCRMod.onInitialize` (línea 51) al acceder
+    al campo privado `CreativeModeTabs.REDSTONE_BLOCKS`; termina en
+    `ENTRYPOINT_FAILED` y `0 generated ... 1 failed`. No hay `.hmod`.
+  - **Qué falta**: (1) access wideners/class tweakers de Fabric API
+    (`fabric-creative-tab-api-v1`/transitivos) para `CreativeModeTabs`, igual que el
+    mod anterior; (2) runtime de Mixin + MixinExtras con transformación real del juego
+    para sus 3 mixins de vagonetas (sin esto el bloque podría registrarse pero no
+    cambiaría el comportamiento del raíl); (3) representar `CopperRailBlock`, subclase
+    de `PoweredRailBlock` con propiedades de estado y lógica de empuje, no solo
+    `Block` simple; el generador actual rechazaría el bloque por clase no simple y
+    propiedades, y descartaría su `BlockItem`; (4) exportar el modificador dinámico de
+    `LootTableEvents.MODIFY` para minas abandonadas. Es el más cercano a registrar
+    contenido porque su único bloque/ítem ya se registra antes del fallo; su bloque
+    sigue sin ser representable por el generador.
+- **Copper Hopper 0.25.2+26.3**
+  - **Qué carga**: Fabric Loader descubre el mod y ejecuta el entrypoint `main`
+    (`FabricMainInitializer`); el bloque estático `ExactlyOnceInitializer` escribe/lee
+    la configuración por defecto (`Wrote default copperhopper.properties`,
+    `Configuration loaded: ...`). En la prueba temporal el archivo
+    `config/copperhopper.properties` quedó dentro del directorio temporal usado como
+    cwd (no en el repo ni en `ferroloom-test`).
+  - **Qué falla**: `IllegalAccessError: failed to access class
+    net.minecraft.world.inventory.MenuType$MenuSupplier` en
+    `FabricMainInitializer$ExactlyOnceInitializer.doStandardRegistrations` (línea 112)
+    al ejecutar `new MenuType<>(CohoScreenHandler::new, FeatureFlags.VANILLA_SET)`.
+    No llegó a registrar menú, bloques, ítems, block entity ni vagoneta;
+    `ENTRYPOINT_FAILED` y `0 generated ... 1 failed`.
+  - **Qué falta**: (1) access wideners/class tweakers de Fabric API
+    (`fabric-menu-api-v1.classtweaker`: `MenuType$MenuSupplier` y constructor de
+    `MenuType`; probablemente también los de `fabric-object-builder-api-v1` para
+    `BlockEntityType$BlockEntitySupplier` y los transitivos); (2) Mixin runtime +
+    MixinExtras para `HopperBlockEntityMixin` y `MinecartItemMixin` (filtrado de
+    ítems/vagoneta); (3) representar bloques personalizados `CohoBlock` con
+    `WeatheringCopper`, block entity/ticker y `CohoItem`, no simples `Block`; (4)
+    entidad de vagoneta, `MenuType`/screen handler, registro dinámico de
+    oxidación/wax (`OxidizableBlocksRegistry`) y configuración; (5) block entities con
+    `FabricBlockEntityTypeBuilder`. Es el que más bloqueos acumula de los tres.
+
+### 21.4 Carencias ordenadas por cuántos mods desbloquearían
+
+1. **Access wideners / class tweakers de Fabric (y de mods) — 3/3 mods.** Es el fallo
+   inmediato y común de los tres: el bridge carga Minecraft con el jar tal cual
+   (campos/constructores privados o package-private) y los mods se compilaron contra
+   las clases ensanchadas por Fabric API (`fabric-creative-tab-api-v1`,
+   `fabric-menu-api-v1`, `fabric-transitive-access-wideners-v1`, etc.). Sin aplicar
+   esos `.classtweaker`/`.accesswidener` y `transitive-accessible`/`inject-interface`,
+   los tres mueren en `onInitialize` por `IllegalAccessError`. Es también el único
+   cambio que, por sí solo, permitiría seguir más allá del primer fallo a los tres.
+2. **Bloques personalizados (subclases, propiedades de estado, block entities y
+   block items) — 3/3 mods.** CookBook tiene 5 bloques custom + block entity; Copper
+   Rail tiene `CopperRailBlock` con propiedades; Copper Hopper tiene 8 `CohoBlock` con
+   `WeatheringCopper` y block entity. El `ContentCollection` actual solo acepta
+   `net.minecraft.world.level.block.Block` simple, sin propiedades ni block entity, y
+   descarta bloques y sus `BlockItem`. Para Copper Rail es además su único contenido
+   registrable.
+3. **Exportar registros/eventos dinámicos y datos ligados a lógica Java — 3/3 mods.**
+   `LootTableEvents.MODIFY` (CookBook y Copper Rail), `OxidizableBlocksRegistry`
+   (Copper Hopper), recetas/pociones/block entity/menú registrados en Java (CookBook y
+   Copper Hopper) no se capturan en el content report ni se traducen a `.hmod`; los
+   assets/data estáticos sí se copian, pero no las modificaciones en runtime.
+4. **Runtime de Mixin + MixinExtras con transformación de Minecraft — 2/3 mods.**
+   The Copper Rail (3 mixins de vagoneta) y Copper Hopper (2 mixins de hopper/vagoneta)
+   lo necesitan para su comportamiento jugable; Adventurer's CookBook declara la
+   configuración pero con lista de mixins vacía. El bridge actual no aplica Mixin.
+5. **Block entities/entidades/menús/screens y entrypoint `client` — 2/3 mods.**
+   CookBook (`SeedMakerBlockEntity`, `ExtendedMenuType`, `SeedMakerScreen`, entrypoint
+   `client`) y Copper Hopper (`CohoBlockEntity`, `MenuType`/`CohoScreen`, entidad
+   `CohoMinecartEntity`, entrypoint `client`); Copper Rail no tiene nada de esto. Hoy
+   solo se ejecuta `main` y no hay modelo de contenido para block entities, menús,
+   entidades ni pantallas.
+6. **Ítems con clases/componentes/comportamiento Java — 2/3 mods.** CookBook
+   (comida/compostables/tooltips y clases `JuiceItem`/`DynamicJuiceItem`/`FoodBowlItem`/
+   `MudBallItem`) y Copper Hopper (`CohoItem`/`CohoMinecartItem`); Copper Rail solo
+   tiene un `BlockItem` normal. El generador actual usa un template de ítem genérico
+   (`minecraft:stick` por defecto para clases no reconocidas) y no conserva
+   componentes ni lógica de uso.
+7. **Tolerar registros parciales cuando falla `onInitialize` (diagnóstico/exportación
+   parcial) — 1-2/3 mods.** Adventurer's CookBook y The Copper Rail ya registraron
+   ítems/bloques en la inicialización estática antes del fallo de entrypoint, pero el
+   bridge convierte cualquier `ENTRYPOINT_FAILED` en fallo total y no ejecuta
+   `collectContent`; es una carencia secundaria, no suficiente para un mod funcional
+   por sí sola.
+
+Conclusión: las tres pruebas confirman que el siguiente cuello de botella real para
+mods Fabric de contenido no es el registro básico de ítems (ya cubierto por la Tarea 10
+y siguientes), sino la **fidelidad del runtime Fabric** (access wideners/classtweakers,
+Mixins) y la **representación de bloques/entidades/eventos con lógica Java** en el
+`.hmod`.
