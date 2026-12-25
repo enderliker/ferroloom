@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "ferroloom-commandcontext",
+  "version": "1.0.0",
+  "name": "FerroLoom Command Context Fixture",
+  "environment": "client",
+  "entrypoints": {
+    "main": ["dev.ferroloom.fixture.commandcontext.CommandContextMod"]
+  }
+}

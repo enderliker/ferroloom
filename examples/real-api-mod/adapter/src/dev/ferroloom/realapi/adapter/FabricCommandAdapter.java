@@ -1,10 +1,10 @@
 package dev.ferroloom.realapi.adapter;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.tree.CommandNode;
 
 import dev.ferroloom.bridge.BlockRegistration;
+import dev.ferroloom.bridge.CommandPlayerContext;
 import dev.ferroloom.bridge.ContentCollection;
 import dev.ferroloom.bridge.ContentRegistration;
 import dev.ferroloom.bridge.CreativeTabRegistration;
@@ -19,7 +19,6 @@ import net.fabricmc.fabric.api.event.Event;
 import net.fabricmc.fabric.impl.creativetab.CreativeModeTabEventsImpl;
 
 import net.minecraft.SharedConstants;
-import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.Holder;
@@ -79,7 +78,6 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
             "redstone_blocks", "hotbar", "search", "tools_and_utilities", "combat",
             "food_and_drinks", "ingredients", "spawn_eggs", "op_blocks", "inventory");
 
-    private final List<String> capturedMessages = new ArrayList<>();
     private CommandDispatcher<CommandSourceStack> dispatcher;
     private final Set<String> boundComponentNamespaces = new LinkedHashSet<>();
 
@@ -146,43 +144,10 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
     }
 
     @Override
-    public List<String> execute(String command) throws Exception {
-        capturedMessages.clear();
-        CommandSource source = new CommandSource() {
-            @Override
-            public void sendSystemMessage(Component component) {
-                capturedMessages.add(component.getString());
-            }
-
-            @Override
-            public boolean acceptsSuccess() {
-                return true;
-            }
-
-            @Override
-            public boolean acceptsFailure() {
-                return true;
-            }
-
-            @Override
-            public boolean shouldInformAdmins() {
-                return false;
-            }
-        };
-        CommandSourceStack stack = new CommandSourceStack(
-                source,
-                null,
-                null,
-                null,
-                null,
-                Component.literal("ferroloom"),
-                null);
-        try {
-            dispatcher.execute(command, stack);
-        } catch (CommandSyntaxException e) {
-            throw new IllegalArgumentException(e.getMessage(), e);
-        }
-        return new ArrayList<>(capturedMessages);
+    public List<String> execute(
+            String command, int sourcePermissionLevel, CommandPlayerContext player)
+            throws Exception {
+        return JavaCommandContext.execute(dispatcher, command, sourcePermissionLevel, player);
     }
 
     private void bindComponents(Collection<String> namespaces) throws Exception {

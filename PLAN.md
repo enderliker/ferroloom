@@ -3759,14 +3759,14 @@ wasm32-unknown-unknown`; se añadió `targets: wasm32-unknown-unknown` al paso d
 en ambos workflows y se verificó `RUSTUP_TOOLCHAIN=1.99.1 cargo horizon-mod check` en
 la copia limpia tras instalar ese target.
 
-## 29. Propuesta para 0.2: contexto de jugador en comandos (sin implementar)
+## 29. Propuesta e implementación para 0.2: contexto de jugador en comandos
 
 Fecha: 2026-12-25. Rama `feat/player-context` creada desde `c832e54` (la etiqueta
-`v0.1.0` no se toca). Pin de Horizon sin cambios: `c666da0`. Esta sección es solo
-investigación y propuesta: **no se ha programado nada ni ejecutado ninguna prueba
-nueva en juego**. El jar de Simple Playtime Command se descargó solo a
-`/tmp/opencode/playtime/` para inspeccionarlo y no está versionado. Lo que sigue se
-comprobó en el bytecode del jar (SHA-256
+`v0.1.0` no se toca). Pin de Horizon sin cambios: `c666da0`. Las secciones 29.1–29.4
+son la investigación y propuesta aprobadas; la sección 29.5 registra la
+implementación y las pruebas ejecutadas después. El jar de Simple Playtime Command
+se descargó solo a `/tmp/opencode/playtime/` para inspeccionarlo y no está
+versionado. La investigación se comprobó en el bytecode del jar (SHA-256
 `7bd966db5aadd661d0fd1b2e7bcef39a0f45b581fce57770bc0b02bc7311c382`), en el SDK fijado
 de `.horizon/sdk/api/` y en el jar local de Minecraft 26.3 leído con `javap` (sin
 modificarlo).
@@ -3927,18 +3927,20 @@ Sin cambiar el pin de Horizon y después de aprobar esta sección:
 
 1. **Protocolo NDJSON v6** (subir `PROTOCOL_VERSION` de 5 a 6 y añadir
    `COMMAND_CONTEXT_PROTOCOL_VERSION = 6`; `command_request` sigue siendo compatible
-   con bridges v2–v5 porque el campo nuevo es opcional). Ejemplo:
+   con bridges v2–v5 porque los campos nuevos son opcionales). Ejemplo final:
    ```json
    {"type":"command_request","id":42,"command":"playtime","args":[],
+    "sourcePermissionLevel":0,
     "player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender",
-              "permissionLevel":0,"sourcePermissionLevel":0,"playTimeTicks":1234}}
+              "permissionLevel":0,"playTimeTicks":1234}}
    ```
-   - `player` se omite si no hay jugador efectivo (`event.command.player()` es
-     `None`) o si no se pueden obtener identidad/permisos reales; nunca se envía un
-     jugador ficticio.
+   - `sourcePermissionLevel` va en el nivel superior para que `requires()` use el
+     nivel efectivo de la fuente (`event.source.permission().level()`) también cuando
+     no hay jugador (consola o bloque de comandos). `player` se omite si no hay
+     jugador efectivo (`event.command.player()` es `None`) o si no se pueden obtener
+     identidad/permisos reales; nunca se envía un jugador ficticio.
    - `uuid` canónico y `name` validados como en eventos/`item_use` (máximo 64 bytes
-     UTF-8); `permissionLevel` es el nivel propio (`player.permission_level(host)`) y
-     `sourcePermissionLevel` el efectivo (`event.source.permission().level()`), ambos
+     UTF-8); `permissionLevel` es el nivel propio (`player.permission_level(host)`),
      0..4; `playTimeTicks` es el `i32` de
      `player.stat(host, StatType::Custom, "minecraft:play_time")` y se omite si el SDK
      devuelve `None` (no se sustituye por 0). Límite de línea actual de 16 KiB.
@@ -3995,3 +3997,102 @@ Sin cambiar el pin de Horizon y después de aprobar esta sección:
      `HANDLER_FAILED`.
    - No decir que funciona hasta ejecutar esas pruebas y la prueba real en instancia
      temporal. La etiqueta `v0.1.0` y el pin `c666da0` permanecen intactos.
+
+### 29.5 Implementación y verificación (Tarea 22, rama `feat/player-context`)
+
+Implementado sin cambiar el pin (`c666da0`) ni la etiqueta `v0.1.0`:
+
+- **Protocolo NDJSON v6**: `PROTOCOL_VERSION = 6` y
+  `COMMAND_CONTEXT_PROTOCOL_VERSION = 6`. `command_request` admite
+  `sourcePermissionLevel` (0..4) y un `player` opcional con `uuid`, `name`,
+  `permissionLevel` (0..4) y `playTimeTicks` opcional (no negativo). El campo
+  `sourcePermissionLevel` va en el nivel superior (ajuste respecto a la propuesta de
+  §29.4) para que los comandos sin jugador conserven el nivel de su fuente. Un bridge
+  v2–v5 sigue recibiendo el `command_request` legado sin contexto. Un `player`
+  ausente no es error; uno inválido devuelve `BAD_REQUEST`.
+- **Rust (`src/ipc.rs`, `src/bridge.rs`, `src/lib.rs`)**:
+  - `CommandContext`/`CommandPlayerContext`, validación y
+    `submit_command_with_context`. Las raíces Fabric ya no rechazan fuentes sin
+    jugador: `build_command_context` toma `event.command.player()` (None en
+    consola/bloque), el nivel efectivo `event.source.permission().level()`, el nombre,
+    `player.permission_level(host)` y `player.stat(host, StatType::Custom,
+    "minecraft:play_time")`. Si el SDK devuelve `None` para la estadística no se
+    envía `playTimeTicks` (nunca se convierte en 0); si falta identidad/permiso del
+    jugador se omite `player`. `/floom` conserva su comprobación de jugador y su
+    petición sin contexto.
+- **Bridge Java y adaptador**:
+  - `CommandPlayerContext` y `CommandUnsupportedContextException`; parseo/validación
+    del contexto en `Bridge.java`; `FabricCommandBridge.execute(command,
+    sourcePermissionLevel, player)`; error `UNSUPPORTED_CONTEXT` para lecturas no
+    modeladas y `HANDLER_FAILED` para el `CommandSyntaxException` estándar del mod
+    (por ejemplo, sin jugador).
+  - Nuevo `JavaCommandContext`: `ContextPlayer`/`ContextStatsCounter` asignados sin
+    constructor y ligados por `ThreadLocal` a cada petición (los mensajes capturados
+    son por invocación, no un campo compartido). El `CommandSourceStack` recibe
+    `LevelBasedPermissionSet.forLevel(PermissionLevel.byId(sourcePermissionLevel))`
+    como permisos de la fuente; `ContextPlayer.permissions()` usa el nivel propio del
+    jugador. Así `requires()` (y `CommandSourceStack.permissions()`) usa el nivel de
+    la fuente, mientras `player.permissions()` refleja el nivel propio. Solo
+    `Stats.CUSTOM.get(Stats.PLAY_TIME)` responde en `ContextStatsCounter`; otro `Stat`
+    o `playTimeTicks` ausente fallan como contexto no soportado. `getPlayerOrException`
+    devuelve el `ContextPlayer` cuando existe `player`; sin `player` el stack no tiene
+    entidad y lanza el error estándar de Minecraft.
+- **Analizador y pruebas**:
+  - `tools/analyze_mod.py` reconoce `CommandSourceStack.getPlayerOrException`,
+    `ServerPlayer`, `ServerStatsCounter`/`Stats`/`Stat`/`StatType` y el uso de
+    `minecraft:play_time`; el jar de Simple Playtime Command 1.1.0+mc26.3 pasa de
+    `parcial` a `compatible` en el análisis estático. `tools/test_mod_analysis.py`
+    incluye un fixture de comando con contexto compatible.
+  - Nuevo fixture `tests/fixtures/command-context` y `tools/test_command_context.py`
+    (clasificado como omitido en CI por requerir Minecraft local en
+    `tools/ci_python_tests.py`). Ejecutado y aprobado: dos jugadores (Alice nivel 0 y
+    Bob nivel 4) con `playTimeTicks` distintos y respuestas correctas incluso en
+    peticiones concurrentes; `restricted` con `requires()` de nivel 4 denegado con
+    `sourcePermissionLevel=0` aunque el jugador tenga nivel 4 (equivalente a
+    `/execute as` un operador desde una fuente no operadora), permitido con fuente 4;
+    `levels` muestra `source=false,player=true` y `source=true,player=false`;
+    `playtime` sin `player` (consola) devuelve el error estándar de jugador ausente;
+    `playTimeTicks` ausente u otra estadística (`JUMP`) y `player.level()` devuelven
+    `UNSUPPORTED_CONTEXT` (nunca 0 inventado); `permissionLevel`/`sourcePermissionLevel`
+    fuera de 0..4, `playTimeTicks` negativo o UUID inválido devuelven `BAD_REQUEST`;
+    una petición legada sin contexto sigue funcionando.
+  - `python3 tools/test_command_context.py`: `Command context bridge test passed.`;
+    `python3 tools/test_bridge.py`: 8 tests pasan (protocolo 6);
+    `python3 tools/ci_python_tests.py` ejecuta el test de bridge y muestra los 12
+    omitidos; la suite Python completa (13 scripts, incluidos
+    `test_real_api.py`, `test_item_use.py`, `test_access_widener.py`,
+    `test_mod_analysis.py`, `test_content_generation.py`, `test_resource_loader.py`,
+    `test_sync_content_mods.py`, `test_omitted_references.py`,
+    `test_registry_registration.py`, `test_vanilla_block_item.py` y
+    `test_sounds_custom_tab.py`) pasa. `cargo +1.99.1 test --offline`: 47 tests Rust
+    pasan, incluidos los nuevos de encoding/validación de contexto y de envío solo a
+    protocolo v6. `cargo fmt -- --check` y `cargo clippy --offline --all-targets -- -D
+    warnings` limpios.
+- **Verificación en instancia temporal con Simple Playtime Command 1.1.0+mc26.3**:
+  - Se preparó `/tmp/opencode/ferroloom-t22` con launcher home/XDG temporales, copia
+    de recursos y mundo nuevo `T22b` (sin tocar `ferroloom-test`, sus instancias ni
+    mundos reales). Se compiló el nativo de esta rama
+    (`native-c666da0-a565bab8d521`, 233 s) y se usó el bridge compilado (protocolo
+    6), el adaptador real y el jar de Simple Playtime (no versionado). El cliente
+    terminó con código 0 y no quedaron JVMs del bridge vivas.
+  - Con `HORIZON_COMMAND_SCRIPT`, tras avanzar 1205 ticks con `player_loop` (el
+    arnés verificó el delta de `play_time`), esperar al bridge y a
+    `refresh_commands`, ejecutar `/playtime` como el jugador conectado dejó
+    `native-merchant-stats-player_playtime.json` con
+    `minecraft:custom.minecraft:play_time = 1211` ticks; `1211 / 20 = 60` s se
+    formatea como `00:01` y `player2/logs/latest.log` contiene exactamente
+    `[CHAT] Playtime: 00:01`. Después, `/execute as @s run playtime` dejó
+    `minecraft:play_time = 1231` ticks (`1231 / 20 = 61` s -> `00:01`) y otra línea
+    `[CHAT] Playtime: 00:01`; ambas ejecuciones devolvieron resultado `[true,1]`.
+  - `/playtime` con `source: "console"` no envió `player` y produjo el error estándar
+    del mod en el log (`HANDLER_FAILED: java.lang.IllegalArgumentException: A player
+    is required to run this command here`), sin tumbar el bridge ni el juego.
+  - Límite de esta verificación: en el mundo temporal solo estuvo conectado el dueño
+    (nivel 4), así que la separación `/execute as` de un jugador no operador se
+    verificó en `tools/test_command_context.py` con las clases reales de
+    Minecraft/Brigadier/Fabric API, no con dos clientes reales en un mundo; y el
+    primer intento de `/playtime` antes de que el árbol de comandos se refrescara
+    respondió `Unknown or incomplete command` (se esperó el tick de refresh en la
+    ejecución final). Siguen fuera de este corte los nodos de permiso propios de
+    Horizon en Java, otras estadísticas, mundo/servidor/inventario reales y los
+    efectos laterales de comandos.

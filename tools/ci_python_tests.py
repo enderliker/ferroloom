@@ -29,6 +29,9 @@ SKIPPED = {
     "test_content_generation.py": (
         "compila el mod de contenido contra clases locales de Minecraft 26.3 y Fabric API real"
     ),
+    "test_command_context.py": (
+        "compila el fixture de contexto de comandos y ejecuta el bridge con clases locales de Minecraft 26.3"
+    ),
     "test_item_use.py": (
         "compila el fixture de Item.use y ejecuta el bridge con clases locales de Minecraft 26.3"
     ),

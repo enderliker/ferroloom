@@ -57,6 +57,7 @@ python3 tools/build_real_api_mod.py
 # 4. Pruebas automáticas.
 python3 tools/test_bridge.py
 python3 tools/test_real_api.py
+python3 tools/test_command_context.py
 python3 tools/test_item_use.py
 python3 tools/test_access_widener.py
 python3 tools/test_content_generation.py
@@ -80,6 +81,9 @@ Resultados esperados:
 
 - `tools/test_bridge.py`: `All 8 bridge tests passed.`
 - `tools/test_real_api.py`: `Real API command bridge test passed.`
+- `tools/test_command_context.py`: `Command context bridge test passed.` (contexto de
+  jugador, `minecraft:play_time`, niveles 0/4, comando restringido con `requires()` y
+  dos jugadores; sin jugador el mod recibe el error estándar).
 - `tools/test_item_use.py`: `Java item-use bridge test passed.` (ejecuta `Item.use` real,
   ítems sin override no anunciados, `UNSUPPORTED_CONTEXT` sin tumbar el bridge y acciones
   `give_item`/`remove_item`/`place_block`/`cooldown`).
@@ -229,8 +233,9 @@ falla. Además deja la lista en el log y en el resumen del job. En la actualidad
   sin clases de Minecraft).
 - Se omiten, sin ejecutarlas ni marcarlas como aprobadas, porque necesitan una
   instalación local de Minecraft 26.3 para compilar o ejecutar contra sus clases:
-  `test_access_widener.py`, `test_content_generation.py`, `test_item_use.py`,
-  `test_mod_analysis.py`, `test_omitted_references.py`, `test_real_api.py`,
+  `test_access_widener.py`, `test_command_context.py`, `test_content_generation.py`,
+  `test_item_use.py`, `test_mod_analysis.py`, `test_omitted_references.py`,
+  `test_real_api.py`,
   `test_registry_registration.py`, `test_resource_loader.py`,
   `test_sounds_custom_tab.py`, `test_sync_content_mods.py` y
   `test_vanilla_block_item.py`.

@@ -72,6 +72,7 @@ ALLOWED_COMMAND_SOURCE_METHODS = {
     "sendFailure",
     "getSource",
     "getTextName",
+    "getPlayerOrException",
     "withCallback",
     "withSuppressedOutput",
     "withMaximumPermission",
@@ -526,7 +527,19 @@ def classify_external_class(name: str) -> tuple[str, str] | None:
                 return None
             return ("partial", f"tipo/argumento de comando no verificado ({name})")
         if name.startswith("net/minecraft/server/"):
+            if name in {"net/minecraft/server/level/ServerPlayer"}:
+                return None
             return ("partial", "usa clases de servidor/contexto de jugador no disponibles en el puente")
+        if name.startswith("net/minecraft/stats/"):
+            allowed_stats = {
+                "net/minecraft/stats/ServerStatsCounter",
+                "net/minecraft/stats/Stats",
+                "net/minecraft/stats/Stat",
+                "net/minecraft/stats/StatType",
+            }
+            if name in allowed_stats:
+                return None
+            return ("partial", "usa API de estadísticas no verificada " + name)
         if name.startswith("net/minecraft/client/"):
             return ("partial", f"clases de cliente no ejecutadas por el puente ({name})")
         allowed_core = {
@@ -1165,6 +1178,13 @@ def analyze_jar(path: Path) -> Analysis:
             owner.endswith("CommandRegistrationCallback") for owner, _, _ in method_refs_all
         ):
             analysis.support("comandos mediante CommandRegistrationCallback")
+        if any(
+            owner == "net/minecraft/commands/CommandSourceStack" and member == "getPlayerOrException"
+            for owner, member, _ in method_refs_all
+        ):
+            analysis.support(
+                "comandos con contexto de jugador y estadística minecraft:play_time mediante el puente"
+            )
         if any("CreativeModeTabEvents" in ref for ref in class_refs_all):
             analysis.support("pestaña creativa mediante CreativeModeTabEvents (se genera una pestaña propia)")
         if any(ref == "dev/ferroloom/api/FerroLoomCommands" for ref in class_refs_all):

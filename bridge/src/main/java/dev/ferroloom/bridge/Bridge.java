@@ -64,7 +64,7 @@ import org.slf4j.LoggerFactory;
  */
 final class Bridge {
     static final String BRIDGE_VERSION = "0.1.0";
-    static final int PROTOCOL_VERSION = 5;
+    static final int PROTOCOL_VERSION = 6;
     static final String GAME_CLASSPATH_ENV = "FERROLOOM_GAME_CLASSPATH";
     static final String CONTENT_REPORT_ENV = "FERROLOOM_CONTENT_REPORT";
     static final String FABRIC_ADAPTER_CLASS = "dev.ferroloom.realapi.adapter.FabricCommandAdapter";
@@ -670,6 +670,8 @@ final class Bridge {
 
         String command = stringValue(object.get("command"));
         List<String> args = new ArrayList<>();
+        int sourcePermissionLevel = 0;
+        CommandPlayerContext playerContext = null;
         try {
             if (command == null) {
                 throw new IllegalArgumentException("command must be a string");
@@ -698,6 +700,12 @@ final class Bridge {
                 }
                 args.add(arg);
             }
+            JsonElement sourcePermissionElement = object.get("sourcePermissionLevel");
+            if (sourcePermissionElement != null && !sourcePermissionElement.isJsonNull()) {
+                sourcePermissionLevel = parseBoundedInt(
+                        sourcePermissionElement, "sourcePermissionLevel", 0, 4);
+            }
+            playerContext = parseCommandPlayerContext(object.get("player"));
         } catch (IllegalArgumentException e) {
             String message = e.getMessage() == null ? "invalid command_request" : e.getMessage();
             protocol.commandResponseError(id, "BAD_REQUEST", normalize(message, MAX_ERROR_BYTES).text());
@@ -716,8 +724,10 @@ final class Bridge {
             return;
         }
         if (fabricCommand) {
+            final int sourceLevel = sourcePermissionLevel;
+            final CommandPlayerContext player = playerContext;
             try {
-                commandPool.execute(() -> executeFabricCommand(id, command, args));
+                commandPool.execute(() -> executeFabricCommand(id, command, args, sourceLevel, player));
             } catch (RejectedExecutionException e) {
                 protocol.commandResponseError(id, "BUSY", "handler pool and queue are full");
             }
@@ -731,10 +741,16 @@ final class Bridge {
         }
     }
 
-    private void executeFabricCommand(long id, String command, List<String> args) {
+    private void executeFabricCommand(
+            long id,
+            String command,
+            List<String> args,
+            int sourcePermissionLevel,
+            CommandPlayerContext playerContext) {
         try {
             String line = args.isEmpty() ? command : command + " " + String.join(" ", args);
-            List<String> messages = fabricCommandBridge.execute(line);
+            List<String> messages = fabricCommandBridge.execute(
+                    line, sourcePermissionLevel, playerContext);
             List<String> nonEmpty = new ArrayList<>();
             for (String message : messages) {
                 if (message != null && !message.isBlank()) {
@@ -748,6 +764,11 @@ final class Bridge {
                 return;
             }
             protocol.commandResponseOk(id, normalized.text(), normalized.truncated());
+        } catch (CommandUnsupportedContextException e) {
+            logger.warn("Fabric command '{}' touched unsupported context (request id={}): {}",
+                    command, id, e.getMessage());
+            protocol.commandResponseError(
+                    id, "UNSUPPORTED_CONTEXT", normalize(e.getMessage(), MAX_ERROR_BYTES).text());
         } catch (Throwable t) {
             logger.error("Fabric command '{}' failed (request id={})", command, id, t);
             String detail = t.getClass().getName();
@@ -1042,6 +1063,63 @@ final class Bridge {
             protocol.itemUseResponseError(
                     request.id(), "ITEM_USE_FAILED", normalize(detail, MAX_ERROR_BYTES).text());
         }
+    }
+
+    private static int parseBoundedInt(JsonElement element, String label, int min, int max) {
+        if (element == null || !element.isJsonPrimitive()
+                || !element.getAsJsonPrimitive().isNumber()) {
+            throw new IllegalArgumentException(label + " must be an integer");
+        }
+        try {
+            BigInteger value = element.getAsBigInteger();
+            if (value.compareTo(BigInteger.valueOf(min)) < 0
+                    || value.compareTo(BigInteger.valueOf(max)) > 0) {
+                throw new IllegalArgumentException(
+                        label + " must be between " + min + " and " + max);
+            }
+            return value.intValue();
+        } catch (ArithmeticException | NumberFormatException e) {
+            throw new IllegalArgumentException(label + " must be an integer");
+        }
+    }
+
+    private static CommandPlayerContext parseCommandPlayerContext(JsonElement element) {
+        if (element == null || element.isJsonNull()) {
+            return null;
+        }
+        if (!element.isJsonObject()) {
+            throw new IllegalArgumentException("player must be an object");
+        }
+        JsonObject player = element.getAsJsonObject();
+        String uuidText = stringValue(player.get("uuid"));
+        if (uuidText == null) {
+            throw new IllegalArgumentException("player.uuid must be a string");
+        }
+        UUID uuid;
+        try {
+            uuid = UUID.fromString(uuidText);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("player.uuid is not a valid UUID");
+        }
+        String name = stringValue(player.get("name"));
+        if (name == null || name.isEmpty()) {
+            throw new IllegalArgumentException("player.name must be a non-empty string");
+        }
+        if (name.getBytes(StandardCharsets.UTF_8).length > MAX_PLAYER_NAME_BYTES) {
+            throw new IllegalArgumentException("player.name is too long");
+        }
+        if (name.codePoints().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("player.name contains control characters");
+        }
+        int permissionLevel = parseBoundedInt(
+                player.get("permissionLevel"), "player.permissionLevel", 0, 4);
+        Integer playTimeTicks = null;
+        JsonElement playTimeElement = player.get("playTimeTicks");
+        if (playTimeElement != null && !playTimeElement.isJsonNull()) {
+            playTimeTicks = parseBoundedInt(
+                    playTimeElement, "player.playTimeTicks", 0, Integer.MAX_VALUE);
+        }
+        return new CommandPlayerContext(uuid, name, permissionLevel, playTimeTicks);
     }
 
     private static Long parseRequestId(JsonElement element) {

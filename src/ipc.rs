@@ -16,8 +16,10 @@ pub const EVENT_PROTOCOL_VERSION: u64 = 3;
 pub const FABRIC_COMMAND_PROTOCOL_VERSION: u64 = 4;
 /// Protocol version that adds Java item behaviors and item-use requests.
 pub const ITEM_USE_PROTOCOL_VERSION: u64 = 5;
-/// Current bridge protocol version (commands + events + Fabric commands + item use).
-pub const PROTOCOL_VERSION: u64 = 5;
+/// Protocol version that adds command context (source permission and optional player data).
+pub const COMMAND_CONTEXT_PROTOCOL_VERSION: u64 = 6;
+/// Current bridge protocol version (commands + events + Fabric commands + item use + command context).
+pub const PROTOCOL_VERSION: u64 = 6;
 pub const MAX_COMMAND_BYTES: usize = 128;
 pub const MAX_ARGS_BYTES: usize = 1024;
 pub const MAX_ARGS_COUNT: usize = 32;
@@ -299,8 +301,45 @@ pub fn validate_item_id(item: &str) -> bool {
     })
 }
 
+/// Player data captured when a command runs as a real Horizon player.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandPlayerContext {
+    pub uuid: u128,
+    pub name: String,
+    pub permission_level: u8,
+    pub play_time_ticks: Option<i32>,
+}
+
+/// Context attached to a command request: the command source's effective permission
+/// level and, when the command executes as a real player, that player's snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandContext {
+    pub source_permission_level: u8,
+    pub player: Option<CommandPlayerContext>,
+}
+
+/// Returns whether the command context fits the protocol limits and Java adapter.
+pub fn validate_command_context(context: &CommandContext) -> bool {
+    if context.source_permission_level > 4 {
+        return false;
+    }
+    let Some(player) = &context.player else {
+        return true;
+    };
+    player.permission_level <= 4
+        && !player.name.is_empty()
+        && player.name.len() <= MAX_PLAYER_NAME_BYTES
+        && !player.name.chars().any(char::is_control)
+        && player.play_time_ticks.is_none_or(|ticks| ticks >= 0)
+}
+
 /// Encodes one `command_request` NDJSON line (without the trailing newline).
-pub fn encode_command_request(id: u64, command: &str, args: &[String]) -> String {
+pub fn encode_command_request(
+    id: u64,
+    command: &str,
+    args: &[String],
+    context: Option<&CommandContext>,
+) -> String {
     let mut out = String::new();
     out.push_str("{\"type\":\"command_request\",\"id\":");
     out.push_str(&id.to_string());
@@ -313,7 +352,25 @@ pub fn encode_command_request(id: u64, command: &str, args: &[String]) -> String
         }
         push_json_string(&mut out, arg);
     }
-    out.push_str("]}");
+    out.push(']');
+    if let Some(context) = context {
+        out.push_str(",\"sourcePermissionLevel\":");
+        out.push_str(&context.source_permission_level.to_string());
+        if let Some(player) = &context.player {
+            out.push_str(",\"player\":{\"uuid\":");
+            push_json_string(&mut out, &format_uuid(player.uuid));
+            out.push_str(",\"name\":");
+            push_json_string(&mut out, &player.name);
+            out.push_str(",\"permissionLevel\":");
+            out.push_str(&player.permission_level.to_string());
+            if let Some(ticks) = player.play_time_ticks {
+                out.push_str(",\"playTimeTicks\":");
+                out.push_str(&ticks.to_string());
+            }
+            out.push('}');
+        }
+    }
+    out.push('}');
     out
 }
 
@@ -1174,11 +1231,11 @@ mod tests {
         let args = vec!["Ender".to_owned()];
         validate_command_request("floom hello", &args).unwrap();
         assert_eq!(
-            encode_command_request(42, "floom hello", &args),
+            encode_command_request(42, "floom hello", &args, None),
             r#"{"type":"command_request","id":42,"command":"floom hello","args":["Ender"]}"#
         );
         assert_eq!(
-            encode_command_request(1, "floom hello", &["a\"b\\c\n".to_owned()]),
+            encode_command_request(1, "floom hello", &["a\"b\\c\n".to_owned()], None),
             r#"{"type":"command_request","id":1,"command":"floom hello","args":["a\"b\\c\n"]}"#
         );
 
@@ -1206,6 +1263,61 @@ mod tests {
             validate_command_request("floom hello", &["a\nb".to_owned()]),
             Err(RequestError::ControlCharacter)
         ));
+    }
+
+    #[test]
+    fn encodes_and_validates_command_context() {
+        let context = CommandContext {
+            source_permission_level: 0,
+            player: Some(CommandPlayerContext {
+                uuid: 0x069a79f4_44e9_4726_a5be_fca90e38aaf5,
+                name: "Ender".to_owned(),
+                permission_level: 4,
+                play_time_ticks: Some(1234),
+            }),
+        };
+        assert!(validate_command_context(&context));
+        assert_eq!(
+            encode_command_request(42, "playtime", &[], Some(&context)),
+            r#"{"type":"command_request","id":42,"command":"playtime","args":[],"sourcePermissionLevel":0,"player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender","permissionLevel":4,"playTimeTicks":1234}}"#
+        );
+
+        let no_player = CommandContext {
+            source_permission_level: 4,
+            player: None,
+        };
+        assert!(validate_command_context(&no_player));
+        assert_eq!(
+            encode_command_request(7, "playtime", &[], Some(&no_player)),
+            r#"{"type":"command_request","id":7,"command":"playtime","args":[],"sourcePermissionLevel":4}"#
+        );
+
+        let mut missing_stat = context.clone();
+        missing_stat.player.as_mut().unwrap().play_time_ticks = None;
+        assert!(validate_command_context(&missing_stat));
+        assert_eq!(
+            encode_command_request(8, "playtime", &[], Some(&missing_stat)),
+            r#"{"type":"command_request","id":8,"command":"playtime","args":[],"sourcePermissionLevel":0,"player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender","permissionLevel":4}}"#
+        );
+
+        let mut invalid = context.clone();
+        invalid.source_permission_level = 5;
+        assert!(!validate_command_context(&invalid));
+        let mut invalid = context.clone();
+        invalid.player.as_mut().unwrap().permission_level = 5;
+        assert!(!validate_command_context(&invalid));
+        let mut invalid = context.clone();
+        invalid.player.as_mut().unwrap().play_time_ticks = Some(-1);
+        assert!(!validate_command_context(&invalid));
+        let mut invalid = context.clone();
+        invalid.player.as_mut().unwrap().name = String::new();
+        assert!(!validate_command_context(&invalid));
+        let mut invalid = context.clone();
+        invalid.player.as_mut().unwrap().name = "a\nb".to_owned();
+        assert!(!validate_command_context(&invalid));
+        let mut invalid = context;
+        invalid.player.as_mut().unwrap().name = "x".repeat(MAX_PLAYER_NAME_BYTES + 1);
+        assert!(!validate_command_context(&invalid));
     }
 
     #[test]
