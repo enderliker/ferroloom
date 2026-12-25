@@ -20,6 +20,9 @@ RUNNABLE = {
     "test_bridge.py": (
         "usa el bridge Java, Fabric Loader y los jars de runtime/; no carga clases de Minecraft"
     ),
+    "test_fetch_jvm_libs.py": (
+        "prueba reintentos y backoff del descargador con un servidor HTTP local; no usa red externa"
+    ),
 }
 
 SKIPPED = {

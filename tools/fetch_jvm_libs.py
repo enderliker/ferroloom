@@ -4,13 +4,24 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
+import sys
+import time
+import urllib.error
 import urllib.request
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from common import RUNTIME
 
 MAVEN_CENTRAL = "https://repo1.maven.org/maven2"
 FABRIC_MAVEN = "https://maven.fabricmc.net"
+REQUEST_TIMEOUT_SECONDS = 60.0
+MAX_ATTEMPTS = 5
+INITIAL_BACKOFF_SECONDS = 1.0
+MAX_BACKOFF_SECONDS = 60.0
+RETRYABLE_HTTP_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
 
 ARTIFACTS = [
     (
@@ -84,6 +95,72 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _retry_delay(attempt: int, error: BaseException | None = None) -> float:
+    if isinstance(error, urllib.error.HTTPError) and error.headers is not None:
+        retry_after = error.headers.get("Retry-After")
+        if retry_after:
+            try:
+                delay = float(retry_after)
+            except ValueError:
+                try:
+                    retry_at = parsedate_to_datetime(retry_after)
+                except (TypeError, ValueError):
+                    retry_at = None
+                if retry_at is not None:
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=timezone.utc)
+                    delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
+                else:
+                    delay = None
+            if delay is not None:
+                return max(0.0, min(delay, MAX_BACKOFF_SECONDS))
+    return min(INITIAL_BACKOFF_SECONDS * (2 ** (attempt - 1)), MAX_BACKOFF_SECONDS)
+
+
+def download(url: str, destination: Path) -> None:
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "ferroloom-fetch-jvm-libs/1"}
+    )
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        destination.unlink(missing_ok=True)
+        try:
+            with (
+                urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response,
+                destination.open("wb") as handle,
+            ):
+                while chunk := response.read(1024 * 1024):
+                    handle.write(chunk)
+            return
+        except urllib.error.HTTPError as error:
+            status = error.code
+            error.close()
+            if status not in RETRYABLE_HTTP_STATUS or attempt == MAX_ATTEMPTS:
+                raise
+            delay = _retry_delay(attempt, error)
+            print(
+                f"retrying {url} after HTTP {status} "
+                f"(attempt {attempt}/{MAX_ATTEMPTS}, waiting {delay:.1f}s)",
+                file=sys.stderr,
+                flush=True,
+            )
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+        ) as error:
+            if attempt == MAX_ATTEMPTS:
+                raise
+            delay = _retry_delay(attempt)
+            print(
+                f"retrying {url} after {error} "
+                f"(attempt {attempt}/{MAX_ATTEMPTS}, waiting {delay:.1f}s)",
+                file=sys.stderr,
+                flush=True,
+            )
+        time.sleep(delay)
+
+
 def ensure_runtime() -> None:
     RUNTIME.mkdir(parents=True, exist_ok=True)
     for filename, url, expected in ARTIFACTS:
@@ -95,7 +172,7 @@ def ensure_runtime() -> None:
         print(f"fetching {filename}")
         partial = destination.with_name(destination.name + ".part")
         try:
-            urllib.request.urlretrieve(url, partial)
+            download(url, partial)
             actual = sha256(partial)
             if actual != expected:
                 raise SystemExit(

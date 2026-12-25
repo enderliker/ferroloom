@@ -207,7 +207,8 @@ Los workflows están en `.github/workflows/`:
   `wasm32-unknown-unknown` que necesita `cargo check --target wasm32-unknown-unknown`),
   instala `cargo-horizon-mod` del commit
   `c666da0ce8ba97d5542e9d321d40f9df10455e29`, prepara el SDK fijado con
-  `cargo horizon-mod check`, descarga los jars Java fijados por SHA-256 y ejecuta
+  `cargo horizon-mod check`, descarga los jars Java fijados por SHA-256 (con
+  reintentos y backoff ante 429/5xx transitorios, respetando `Retry-After`) y ejecuta
   `cargo fmt -- --check`, `cargo clippy --locked --all-targets -- -D warnings`,
   `cargo test --locked`, las pruebas Python sin Minecraft
   (`tools/ci_python_tests.py`) y `bash -n` de todos los `.sh` versionados.
@@ -229,8 +230,9 @@ el `github.token` del runner para crear el borrador.
 Minecraft o como omitido con su motivo; si aparece un test nuevo sin clasificar,
 falla. Además deja la lista en el log y en el resumen del job. En la actualidad:
 
-- Se ejecuta `tools/test_bridge.py` (bridge Java, Fabric Loader y jars de `runtime/`,
-  sin clases de Minecraft).
+- Se ejecutan `tools/test_bridge.py` (bridge Java, Fabric Loader y jars de
+  `runtime/`, sin clases de Minecraft) y `tools/test_fetch_jvm_libs.py` (reintentos,
+  backoff y `Retry-After` del descargador con un servidor HTTP local).
 - Se omiten, sin ejecutarlas ni marcarlas como aprobadas, porque necesitan una
   instalación local de Minecraft 26.3 para compilar o ejecutar contra sus clases:
   `test_access_widener.py`, `test_command_context.py`, `test_content_generation.py`,

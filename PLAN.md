@@ -3759,6 +3759,22 @@ wasm32-unknown-unknown`; se añadió `targets: wasm32-unknown-unknown` al paso d
 en ambos workflows y se verificó `RUSTUP_TOOLCHAIN=1.99.1 cargo horizon-mod check` en
 la copia limpia tras instalar ese target.
 
+Corrección posterior tras el fallo de CI del PR #1 (`51842255148`):
+`tools/fetch_jvm_libs.py` abortó al descargar `gson-2.14.0.jar` porque Maven Central
+respondió HTTP 429 y el script usaba `urllib.request.urlretrieve` una sola vez. Se
+reemplazó por una descarga con timeout, hasta 5 intentos y backoff exponencial,
+respetando `Retry-After` (segundos o fecha HTTP), solo para 408/425/429/5xx y errores
+de red transitorios; los artefactos y hashes fijados no cambian. Se añadió
+`tools/test_fetch_jvm_libs.py` (declarado ejecutable en `tools/ci_python_tests.py`)
+con un servidor HTTP local para 429 con `Retry-After`, 503/502 con backoff, 404 sin
+reintento, agotamiento de intentos y fecha HTTP. Se reprodujo el fallo original en un
+clon limpio con un 429 simulado (`HTTPError` en `urlretrieve`, línea 98) y se verificó
+la corrección en otro clon limpio con Rust 1.99.1 ejecutando `fetch_jvm_libs.py`,
+`build_bridge.py`, `build_example_mod.py`, `cargo horizon-mod check`, `cargo fmt --
+--check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`,
+`ci_python_tests.py` y `bash -n` sin omitir pruebas ni cambiar permisos, workflows, pin
+`c666da0` ni `v0.1.0`.
+
 ## 29. Propuesta e implementación para 0.2: contexto de jugador en comandos
 
 Fecha: 2026-12-25. Rama `feat/player-context` creada desde `c832e54` (la etiqueta
