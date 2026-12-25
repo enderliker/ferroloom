@@ -3758,3 +3758,240 @@ installed` en una copia limpia con `cargo +1.99.1 check --target
 wasm32-unknown-unknown`; se añadió `targets: wasm32-unknown-unknown` al paso de Rust
 en ambos workflows y se verificó `RUSTUP_TOOLCHAIN=1.99.1 cargo horizon-mod check` en
 la copia limpia tras instalar ese target.
+
+## 29. Propuesta para 0.2: contexto de jugador en comandos (sin implementar)
+
+Fecha: 2026-12-25. Rama `feat/player-context` creada desde `c832e54` (la etiqueta
+`v0.1.0` no se toca). Pin de Horizon sin cambios: `c666da0`. Esta sección es solo
+investigación y propuesta: **no se ha programado nada ni ejecutado ninguna prueba
+nueva en juego**. El jar de Simple Playtime Command se descargó solo a
+`/tmp/opencode/playtime/` para inspeccionarlo y no está versionado. Lo que sigue se
+comprobó en el bytecode del jar (SHA-256
+`7bd966db5aadd661d0fd1b2e7bcef39a0f45b581fce57770bc0b02bc7311c382`), en el SDK fijado
+de `.horizon/sdk/api/` y en el jar local de Minecraft 26.3 leído con `javap` (sin
+modificarlo).
+
+### 29.1 Qué necesita Simple Playtime Command 1.1.0+mc26.3
+
+El mod tiene una sola clase (`net.tsche.playtime.PlaytimeMod`). En `onInitialize`
+registra `CommandRegistrationCallback` (ya expuesto por el puente) y en el callback
+registra el literal `/playtime` con este handler, que es lo único que ejecuta:
+
+1. `CommandContext.getSource()` → `CommandSourceStack`.
+2. `CommandSourceStack.getPlayerOrException()` → `ServerPlayer` (lanza
+   `CommandSyntaxException` si la fuente no es un jugador).
+3. `ServerPlayer.getStats()` → `ServerStatsCounter`.
+4. `Stats.CUSTOM.get(Stats.PLAY_TIME)` → `Stat<Identifier>`.
+5. `ServerStatsCounter.getValue(stat)` → `int ticks`.
+6. `totalSeconds = ticks / 20`; `hours = totalSeconds / 3600`;
+   `minutes = (totalSeconds % 3600) / 60`; `String.format("%02d:%02d", hours, minutes)`.
+7. `CommandSourceStack.sendSuccess(() -> Component.literal("Playtime: " + formato), false)`
+   y devuelve `1`.
+
+No comprueba permisos, no lee ni escribe archivos, no usa eventos, configuración,
+mundo, servidor, inventario, posición, otros estados del jugador ni APIs de red.
+Tampoco consulta nodos de permiso ni el nivel de operador. Por tanto, para este mod
+el contexto mínimo necesario es: **saber quién es el jugador que ejecuta, poder leer
+su estadística `minecraft:play_time` (en ticks) y poder devolver el texto de éxito a
+la fuente**.
+
+Su `fabric.mod.json` declara `environment: "*"`, `fabricloader >=0.20.1`,
+`minecraft ~26.3`, `java >=25` y `fabric-api *`; aparte de
+`CommandRegistrationCallback`, no usa ningún submódulo de Fabric API.
+
+### 29.2 Qué datos puede dar el SDK fijado (`c666da0`)
+
+Comprobado en `.horizon/sdk/api/` (código generado de `horizon-mod-vocab`) y en la
+documentación de Horizon:
+
+- **Fuente del comando y jugador que ejecuta**:
+  - `Hooks::run_mod_command` recibe `event.source: CommandSource` (el origen: quién
+    escribió o lanzó el comando). Para un jugador es
+    `CommandSource::Player { player: PlayerRef, permission: PermissionLevel }`;
+    `event.source.permission()` devuelve el nivel efectivo (incluye overrides de
+    funciones; `execute as`/`at`/`in` no cambian el origen).
+  - `event.command` (`CommandInvocation`) tiene `player() -> Option<PlayerRef>`: es el
+    jugador que ejecuta de verdad tras `execute as` (la entidad efectiva), o `None`
+    para consola, bloque de comandos, minecart o entidad no jugadora. También expone
+    `dimension`, `position` y `rotation`.
+  - Para el significado de `CommandSourceStack.getPlayerOrException()` (la entidad
+    efectiva del stack), la fuente correcta es `event.command.player()`; el origen
+    `event.source` sigue siendo el destinatario de la respuesta (`detach_reply`).
+    En `/playtime` normal ambos son el mismo jugador. Hay que tener en cuenta esta
+    diferencia para `/execute as ... run` y funciones.
+- **Identidad y perfil**:
+  - `PlayerRef::uuid()` da el UUID (`u128`); `player.name(host)` da el nombre;
+    `player.profile(host)` da `GameProfile` con UUID, nombre y propiedades de login
+    (texturas de skin incluidas cuando el servidor las recibió); `player.is_fake(host)`,
+    `player.game_mode(host)`, `player.is_singleplayer_owner(host)` y otras lecturas
+    existen para el jugador online. `host.players().player(uuid)`,
+    `server_players()` y `player_by_name` resuelven jugadores reales.
+- **Permisos**:
+  - `PermissionLevel` en el SDK es `All` (0), `Moderators` (1), `Gamemasters` (2),
+    `Admins` (3), `Owners` (4), con `from_level(i32)` y `level() -> u8`.
+  - El nivel **efectivo del comando** es `event.source.permission()`. El nivel
+    **propio del jugador** online es `player.permission_level(host) -> Option<u8>`
+    (0..4; un op conserva su nivel aunque su cuerpo esté desplazado). Para un UUID
+    online u offline existe `host.operator_level(uuid) -> Option<u8>`, y para antes
+    del login `host.pre_login_permission_level(uuid) -> Option<u8>`.
+  - Además del nivel de operador, Horizon tiene un sistema de **nodos de permiso
+    tipados** independiente de los niveles de vanilla: se declaran en
+    `permission_gather_nodes` (`PermissionNode { name, Boolean/Integer/String/Text }`
+    con `NodeDefault::Level(PermissionLevel)`, `Value` o `Nobody`), los responde el
+    handler integrado (por nivel de operador) o un handler de un mod
+    (`permission_gather_handler`/`permission_handler_query`), se consultan con
+    `host.permission_query(node, uuid, contexts)` o
+    `player.permission_bool(host, &node)`, y pueden filtrar comandos con nodo
+    (`with_node`). Esos nodos no son niveles de operador ni los consultan comandos
+    vanilla; los errores nunca conceden (`PermissionError`).
+- **Estadísticas**:
+  - `player.stat(host, StatType::Custom, "minecraft:play_time") -> Option<i32>` es
+    exactamente `ServerStatsCounter.getValue` para esa entrada: devuelve `Some(0)`
+    cuando la estadística nunca se contó, y `None` si el jugador es stale/no está
+    disponible o no es un servidor. En la implementación de Horizon se lee
+    `Stats.get("custom", namespaced("minecraft:play_time"))`; el contador
+    `play_time` se incrementa por tick en `stats.rs`.
+  - `StatType` cubre `mined`, `crafted`, `used`, `broken`, `picked_up`, `dropped`,
+    `killed`, `killed_by` y `custom`.
+  - `player.statistics(host) -> Option<String>` devuelve el JSON completo vivo
+    (`ServerStatsCounter.toJson`); `host.offline_player_statistics(uuid)` devuelve el
+    archivo guardado (no vivo) de un jugador desconectado, y `set_statistics` permite
+    reemplazarlo. Para `/playtime` no hace falta el JSON completo.
+- **Lo que el SDK no da**: no expone un `ServerPlayer`/`ServerStatsCounter` real ni
+  el mundo/servidor de Minecraft al proceso Java; da lecturas concretas desde el hilo
+  del servidor. Tampoco convierte las respuestas de nodos de permiso de Horizon en un
+  `PermissionSet` de Minecraft, ni existe una instantánea atómica de todo el jugador:
+  cada valor se lee en el momento del hook.
+
+### 29.3 Qué se puede representar en Java 25 / Minecraft 26.3 sin inventarlo
+
+Se comprobó con `javap` en el jar local de Minecraft 26.3 cómo encajan los datos del
+SDK con el contexto Java que ya usa `JavaItemContext` para `Item.use`:
+
+- **Jugador y stack de comando**:
+  - `CommandSourceStack.getPlayerOrException()` solo comprueba
+    `entity instanceof ServerPlayer` y devuelve ese campo; `getPlayer()` e `isPlayer()`
+    usan lo mismo. Se puede pasar un `ContextPlayer extends ServerPlayer` (subclase
+    asignada sin constructor, como ya se hace) como último argumento del constructor
+    de `CommandSourceStack`, con el `CommandSource` anónimo que captura mensajes.
+  - `ContextPlayer` puede sobrescribir identidad (`getUUID`, `getGameProfile`,
+    `getName`, `getScoreboardName`) con el UUID/nombre reales del SDK, y
+    `sendSystemMessage` si hiciera falta. Cualquier otro método no modelado debe
+    lanzar el error de contexto no soportado, no devolver valores inventados.
+  - `CommandSourceStack.sendSuccess(supplier, false)` solo llama a
+    `source.sendSystemMessage` si `source.acceptsSuccess()` y no está silenciado; no
+    toca `broadcastToAdmins`. El `CommandSource` anónimo actual ya captura ese mensaje
+    y el puente lo devuelve como `command_response`, así que el feedback de
+    `/playtime` encaja sin inventar chat ni un servidor real. Con `flag=true` sí lee
+    `level.getGameRules()`/`server` para avisar a ops: sin mundo/servidor real debe
+    tratarse como contexto no soportado (no aplica a este mod, que pasa `false`).
+- **Permisos**:
+  - En Java 26.3 el constructor de `CommandSourceStack` acepta un
+    `net.minecraft.server.permissions.PermissionSet`, y existe
+    `LevelBasedPermissionSet.forLevel(net.minecraft.server.permissions.PermissionLevel.byId(nivel))`
+    (niveles 0..4 con los mismos nombres `ALL/MODERATOR/GAMEMASTER/ADMIN/OWNER`). El
+    nivel efectivo del SDK se puede traducir fielmente a ese `PermissionSet` para el
+    stack, y `ContextPlayer.permissions()` puede devolver el nivel propio del jugador
+    usando `LevelBasedPermissionSet.forLevel(...)` si se envía también su nivel
+    propio. No hace falta inventar un `PermissionSet` a mano.
+  - Eso cubre comprobaciones vanilla de nivel de operador (`source.permissions()`,
+    `player.permissions()`). **No** se pueden representar en Java los nodos de
+    permiso tipados de Horizon ni las respuestas de un handler propio de Horizon:
+    `PermissionSet` solo pregunta por objetos `Permission` de Minecraft. Si un mod
+    Java pidiera un nodo Horizon, habría que declararlo explícitamente como fuera de
+    alcance (no responder `true/false` inventado). El gating por nodo de Horizon ya
+    ocurre antes de `run_mod_command` y no cambia para el mod.
+- **Estadísticas**:
+  - `ServerPlayer.getStats()` no es `final` y devuelve `ServerStatsCounter`, que
+    extiende `StatsCounter`. Un `ContextStatsCounter extends ServerStatsCounter`
+    (asignado sin constructor, patrón actual) puede sobrescribir
+    `getValue(Stat<?>)` (y la variante `getValue(StatType<T>, T)` que acaba llamando a
+    la anterior) para responder exactamente cuando el `Stat` es
+    `Stats.CUSTOM.get(Stats.PLAY_TIME)` con el valor `play_time` en ticks recibido del
+    SDK. Para cualquier otra estadística debe fallar como contexto no soportado, no
+    devolver `0` inventado. `Some(0)` del SDK sí es un valor real (nunca contado);
+    `None` es desconocido y no debe convertirse en `0`.
+  - Alternativa futura, no necesaria para este corte: enviar el JSON de
+    `player.statistics(host)` y reconstruir más contadores con `Stats`/`StatType`
+    reales de Minecraft; añade parseo y tipos de registro (block/item/entity) y no
+    hace falta para `/playtime`.
+- **Límites del contexto Java**: solo identidad, nivel(es) de permiso y `play_time`.
+  Mundo, servidor, inventario, posición, dimensiones, otros stats, recetas,
+  advancements, datos persistentes y efectos de escritura siguen sin modelarse; los
+  accesos no modelados deben dar un error claro (`UNSUPPORTED_CONTEXT` o equivalente)
+  sin tumbar el bridge ni convertir el fallo en un valor falso.
+
+### 29.4 Propuesta concreta de implementación para la 0.2
+
+Sin cambiar el pin de Horizon y después de aprobar esta sección:
+
+1. **Protocolo NDJSON v6** (subir `PROTOCOL_VERSION` de 5 a 6 y añadir
+   `COMMAND_CONTEXT_PROTOCOL_VERSION = 6`; `command_request` sigue siendo compatible
+   con bridges v2–v5 porque el campo nuevo es opcional). Ejemplo:
+   ```json
+   {"type":"command_request","id":42,"command":"playtime","args":[],
+    "player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender",
+              "permissionLevel":0,"sourcePermissionLevel":0,"playTimeTicks":1234}}
+   ```
+   - `player` se omite si no hay jugador efectivo (`event.command.player()` es
+     `None`) o si no se pueden obtener identidad/permisos reales; nunca se envía un
+     jugador ficticio.
+   - `uuid` canónico y `name` validados como en eventos/`item_use` (máximo 64 bytes
+     UTF-8); `permissionLevel` es el nivel propio (`player.permission_level(host)`) y
+     `sourcePermissionLevel` el efectivo (`event.source.permission().level()`), ambos
+     0..4; `playTimeTicks` es el `i32` de
+     `player.stat(host, StatType::Custom, "minecraft:play_time")` y se omite si el SDK
+     devuelve `None` (no se sustituye por 0). Límite de línea actual de 16 KiB.
+   - El campo viaja en cualquier `command_request`; en el primer corte lo consume el
+     adaptador Fabric. `dev.ferroloom.api.CommandRequest` puede exponerlo después sin
+     romper a los mods existentes.
+2. **Rust (`src/lib.rs`, `src/ipc.rs`, `src/bridge.rs`)**:
+   - En `run_mod_command`, capturar la instantánea en el hilo del servidor antes de
+     encolar: `event.command.player()`, nombre/perfil y niveles con `host`, y
+     `play_time` con `player.stat(host, StatType::Custom, "minecraft:play_time")`.
+     No bloquear ni hacer E/S; el `detach_reply`/timeout/sesión de comandos no cambia.
+   - `submit_command` acepta `Option<PlayerContext>` y `encode_command_request` lo
+     serializa solo si el bridge declara protocolo `>= 6`; el validador rechaza
+     UUID/nivel/tamaño inválidos. Tests Rust de encoding/validación y de ausencia de
+     contexto con protocolo 5.
+   - Mantener `/floom` como está (solo jugadores). Para raíces Fabric, si se relaja
+     el rechazo de fuentes no jugador, se envía `player` ausente y Java produce el
+     `CommandSyntaxException` estándar del mod (`ERROR_NOT_PLAYER`); si se conserva el
+     rechazo actual, se documenta como limitación. En ambos casos no se inventa un
+     `ServerPlayer`.
+3. **Bridge Java y adaptador (`Bridge.java`, `FabricCommandBridge.java`,
+   `examples/real-api-mod/adapter/`)**:
+   - Parsear/validar `player` opcional en `handleCommandRequest`; si falta o es
+     inválido, `BAD_REQUEST` (si falta no es error: el comando puede ejecutarse sin
+     jugador). Pasar el contexto inmutable a `FabricCommandBridge.execute`, que
+     construye un `ContextPlayer`/`ContextStatsCounter` nuevo por hilo/petición con el
+     mismo patrón `ThreadLocal`/limpieza que `JavaItemContext` (el dispatcher debe
+     seguir sin compartir contexto entre peticiones concurrentes).
+   - `ContextPlayer` sobrescribe identidad, `getStats()`, `permissions()` y mensajes;
+     `ContextStatsCounter` solo responde al `Stat` de `Stats.CUSTOM`/`Stats.PLAY_TIME`
+     con el valor recibido. El resto de lecturas del jugador, mundo o servidor falla
+     con contexto no soportado. Un `None` de `playTimeTicks` y cualquier otro stat
+     fallan explícitamente.
+   - El adaptador construye `CommandSourceStack` con `ContextPlayer` como entidad y
+     `LevelBasedPermissionSet.forLevel(PermissionLevel.byId(sourcePermissionLevel))`
+     como permisos; `ContextPlayer.permissions()` usa `permissionLevel` si está
+     presente. El feedback se sigue capturando por `CommandSource.sendSystemMessage`
+     como hasta ahora.
+4. **Analizador y pruebas (después de implementar, no ahora)**:
+   - Actualizar `tools/analyze_mod.py` para reconocer el subconjunto soportado de
+     `CommandSourceStack.getPlayerOrException`, `ServerPlayer.getStats`,
+     `ServerStatsCounter.getValue`, `Stats.CUSTOM`, `Stats.PLAY_TIME` y los tipos de
+     estadística usados; seguir marcando como `parcial` cualquier otra lectura de
+     jugador/mundo/servidor no modelada. Simple Playtime debería dejar de ser `parcial`
+     solo cuando eso se verifique.
+   - Tests: fixtures de bridge para comando que lee `getPlayerOrException` +
+     `getStats` + `PLAY_TIME` (devuelve `"Playtime: hh:mm"` con ticks dados), jugador
+     ausente (error estándar, no jugador inventado), estadística ausente/otro stat
+     (`UNSUPPORTED_CONTEXT`, nunca 0 inventado), `player` inválido (`BAD_REQUEST`) y
+     permisos de nivel mapeados; test Rust de protocolo v5 sin contexto y v6 con
+     contexto; prueba de integración temporal con Simple Playtime Command 1.1.0 en
+     instancia/mundo nuevos (sin tocar mundos existentes) comprobando `/playtime`
+     y el texto `Playtime: hh:mm`, además de comprobar que no aparece
+     `HANDLER_FAILED`.
+   - No decir que funciona hasta ejecutar esas pruebas y la prueba real en instancia
+     temporal. La etiqueta `v0.1.0` y el pin `c666da0` permanecen intactos.
