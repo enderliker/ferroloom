@@ -82,8 +82,9 @@ Resultados esperados:
 - `tools/test_bridge.py`: `All 8 bridge tests passed.`
 - `tools/test_real_api.py`: `Real API command bridge test passed.`
 - `tools/test_command_context.py`: `Command context bridge test passed.` (contexto de
-  jugador, `minecraft:play_time`, niveles 0/4, comando restringido con `requires()` y
-  dos jugadores; sin jugador el mod recibe el error estándar).
+  jugador, `minecraft:play_time`, niveles 0/4, comando restringido con `requires()`,
+  dos jugadores, `player.getId()` no soportado y handle retenido rechazado tras
+  terminar su invocación; sin jugador el mod recibe el error estándar).
 - `tools/test_item_use.py`: `Java item-use bridge test passed.` (ejecuta `Item.use` real,
   ítems sin override no anunciados, `UNSUPPORTED_CONTEXT` sin tumbar el bridge y acciones
   `give_item`/`remove_item`/`place_block`/`cooldown`).

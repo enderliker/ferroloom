@@ -78,6 +78,20 @@ ALLOWED_COMMAND_SOURCE_METHODS = {
     "withMaximumPermission",
     "getRecipeNames",
 }
+ALLOWED_PLAYER_METHODS = {
+    "getUUID",
+    "getGameProfile",
+    "getName",
+    "getPlainTextName",
+    "getScoreboardName",
+    "permissions",
+    "getStats",
+    "sendSystemMessage",
+}
+ALLOWED_STATS_FIELDS = {"CUSTOM", "PLAY_TIME"}
+ALLOWED_STATS_COUNTER_METHODS = {"getValue"}
+ALLOWED_STAT_TYPE_METHODS = {"get"}
+ALLOWED_STAT_METHODS = {"getType", "getValue", "format", "equals", "hashCode", "toString"}
 
 
 class AnalysisError(Exception):
@@ -1066,6 +1080,13 @@ def analyze_jar(path: Path) -> Analysis:
         allowed_fields_owner = {
             "net/minecraft/world/item/CreativeModeTabs",
         }
+        unsupported_stats_fields: set[str] = set()
+        stats_field_owners = {
+            "net/minecraft/stats/ServerStatsCounter",
+            "net/minecraft/stats/Stat",
+            "net/minecraft/stats/StatType",
+            "net/minecraft/stats/Stats",
+        }
         for owner, member, descriptor in sorted(field_refs_all):
             if owner == "net/minecraft/core/registries/BuiltInRegistries":
                 if member not in {"ITEM", "BLOCK", "CREATIVE_MODE_TAB"}:
@@ -1085,11 +1106,18 @@ def analyze_jar(path: Path) -> Analysis:
                 continue
             elif owner.startswith("net/minecraft/world/level/block/Blocks"):
                 continue
+            elif owner == "net/minecraft/stats/Stats":
+                if member not in ALLOWED_STATS_FIELDS:
+                    unsupported_stats_fields.add(f"Stats.{member}")
+            elif owner in stats_field_owners:
+                unsupported_stats_fields.add(f"{owner.rsplit('/', 1)[-1]}.{member}")
 
         # Method-level checks.
         unsupported_item_props: set[str] = set()
         unsupported_block_props: set[str] = set()
         command_context_methods: set[str] = set()
+        unsupported_player_methods: set[str] = set()
+        unsupported_stats_methods: set[str] = set()
         reflection_used = False
         for owner, member, descriptor in method_refs_all:
             if owner == "net/minecraft/world/item/Item$Properties":
@@ -1101,6 +1129,18 @@ def analyze_jar(path: Path) -> Analysis:
             elif owner == "net/minecraft/commands/CommandSourceStack":
                 if member not in ALLOWED_COMMAND_SOURCE_METHODS:
                     command_context_methods.add(member)
+            elif owner == "net/minecraft/server/level/ServerPlayer":
+                if member not in ALLOWED_PLAYER_METHODS:
+                    unsupported_player_methods.add(f"ServerPlayer.{member}")
+            elif owner == "net/minecraft/stats/ServerStatsCounter":
+                if member not in ALLOWED_STATS_COUNTER_METHODS:
+                    unsupported_stats_methods.add(f"ServerStatsCounter.{member}")
+            elif owner == "net/minecraft/stats/StatType":
+                if member not in ALLOWED_STAT_TYPE_METHODS:
+                    unsupported_stats_methods.add(f"StatType.{member}")
+            elif owner == "net/minecraft/stats/Stat":
+                if member not in ALLOWED_STAT_METHODS:
+                    unsupported_stats_methods.add(f"Stat.{member}")
             elif owner == "java/lang/Class" and member in {
                 "forName",
                 "getMethod",
@@ -1125,6 +1165,19 @@ def analyze_jar(path: Path) -> Analysis:
             analysis.caveat(
                 "los comandos usan contexto de jugador/mundo/servidor no modelado en el puente "
                 f"(CommandSourceStack.{names})"
+            )
+        if unsupported_player_methods:
+            names = ", ".join(sorted(unsupported_player_methods))
+            analysis.caveat(
+                "los comandos usan métodos de jugador no modelados en el puente: " + names
+            )
+        if unsupported_stats_fields or unsupported_stats_methods:
+            names = ", ".join(
+                sorted(unsupported_stats_fields) + sorted(unsupported_stats_methods)
+            )
+            analysis.caveat(
+                "los comandos usan estadísticas no modeladas en el puente "
+                f"(solo Stats.CUSTOM.get(Stats.PLAY_TIME) y getValue): {names}"
             )
         if reflection_used:
             analysis.caveat(

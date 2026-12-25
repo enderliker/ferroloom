@@ -11,6 +11,8 @@ import net.minecraft.stats.Stats;
 
 /** Fixture exercising command player context, statistics and source permissions. */
 public final class CommandContextMod implements ModInitializer {
+    private static volatile ServerPlayer remembered;
+
     private static Component text(String value) {
         return Component.literal(value);
     }
@@ -63,6 +65,29 @@ public final class CommandContextMod implements ModInitializer {
             dispatcher.register(Commands.literal("unsupported").executes(ctx -> {
                 ServerPlayer player = ctx.getSource().getPlayerOrException();
                 player.level();
+                return 1;
+            }));
+            dispatcher.register(Commands.literal("playerid").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                int id = player.getId();
+                ctx.getSource().sendSuccess(() -> text("playerid:" + id), false);
+                return 1;
+            }));
+            dispatcher.register(Commands.literal("remember").executes(ctx -> {
+                ServerPlayer player = ctx.getSource().getPlayerOrException();
+                remembered = player;
+                ctx.getSource().sendSuccess(
+                        () -> text("remembered:" + player.getScoreboardName()), false);
+                return 1;
+            }));
+            dispatcher.register(Commands.literal("stale").executes(ctx -> {
+                ServerPlayer previous = remembered;
+                if (previous == null) {
+                    ctx.getSource().sendFailure(text("no remembered player"));
+                    return 0;
+                }
+                String name = previous.getScoreboardName();
+                ctx.getSource().sendSuccess(() -> text("stale:" + name), false);
                 return 1;
             }));
         });

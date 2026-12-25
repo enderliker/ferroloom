@@ -4112,3 +4112,31 @@ Implementado sin cambiar el pin (`c666da0`) ni la etiqueta `v0.1.0`:
     ejecución final). Siguen fuera de este corte los nodos de permiso propios de
     Horizon en Java, otras estadísticas, mundo/servidor/inventario reales y los
     efectos laterales de comandos.
+
+### 29.6 Correcciones tras la revisión de CodeRabbit del PR #1
+
+Revisados y verificados contra el código y el jar local de Minecraft 26.3:
+
+- `ContextPlayer.getId()`: `Entity.getId()` lanza `IllegalStateException` si el id
+  es 0 (objeto asignado sin constructor), que no se traducía a
+  `UNSUPPORTED_CONTEXT`. Se sobrescribe `getId()` para lanzar el error de contexto no
+  soportado y se añade el comando `playerid` a `tools/test_command_context.py`.
+- Handles de jugador/estadísticas: se eliminó el `ThreadLocal` compartido; cada
+  `ContextPlayer`/`ContextStatsCounter` queda ligado a su `Capture` y, al terminar la
+  invocación, `closed` hace que cualquier handle retenido falle con
+  `UNSUPPORTED_CONTEXT` en vez de leer el contexto de otra petición. Se añaden los
+  comandos `remember`/`stale` al fixture y la prueba correspondiente.
+- Analizador estático: se restringen los campos/métodos permitidos de
+  `Stats`/`Stat`/`StatType`/`ServerStatsCounter`/`ServerPlayer` al subconjunto
+  soportado (`Stats.CUSTOM`, `Stats.PLAY_TIME`, `getValue`, métodos de identidad,
+  permisos, mensajes y `getStats`). `Stats.JUMP`, `ServerPlayer.isCreative()` y
+  `ServerPlayer.getId()` producen veredicto `parcial`; el fixture de `PLAY_TIME`
+  sigue siendo `compatible`. Se añade el fixture negativo a
+  `tools/test_mod_analysis.py`.
+- `tools/test_command_context.py`: `response_for` reutiliza respuestas ya recibidas
+  en `process.events` por id, de modo que una respuesta 4 que llegue mientras se
+  espera la 3 no se pierde.
+
+Verificado con `python3 tools/test_mod_analysis.py` y
+`python3 tools/test_command_context.py` (clases locales de Minecraft 26.3), incluida
+la ejecución de la prueba concurrente.

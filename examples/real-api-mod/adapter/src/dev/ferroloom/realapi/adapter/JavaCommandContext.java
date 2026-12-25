@@ -42,7 +42,6 @@ import java.util.UUID;
 final class JavaCommandContext {
     private static final Object UNSAFE;
     private static final Method ALLOCATE_INSTANCE;
-    private static final ThreadLocal<Capture> CURRENT = new ThreadLocal<>();
 
     static {
         try {
@@ -66,6 +65,7 @@ final class JavaCommandContext {
         final int permissionLevel;
         final Integer playTimeTicks;
         final List<String> messages;
+        volatile boolean closed;
         ContextStatsCounter stats;
         ContextPlayer player;
 
@@ -77,14 +77,6 @@ final class JavaCommandContext {
             this.playTimeTicks = context.playTimeTicks;
             this.messages = messages;
         }
-    }
-
-    private static Capture capture() {
-        Capture capture = CURRENT.get();
-        if (capture == null) {
-            throw new IllegalStateException("no active FerroLoom command context");
-        }
-        return capture;
     }
 
     private static UnsupportedOperationException unsupported(String method) {
@@ -160,8 +152,9 @@ final class JavaCommandContext {
         if (playerContext != null) {
             capture = new Capture(playerContext, messages);
             capture.stats = (ContextStatsCounter) allocate(ContextStatsCounter.class);
+            capture.stats.bind(capture);
             capture.player = (ContextPlayer) allocate(ContextPlayer.class);
-            CURRENT.set(capture);
+            capture.player.bind(capture);
         }
         try {
             CommandSourceStack stack;
@@ -194,13 +187,17 @@ final class JavaCommandContext {
         } catch (UnsupportedOperationException | NullPointerException e) {
             throw wrapFailure(e);
         } finally {
-            CURRENT.remove();
+            if (capture != null) {
+                capture.closed = true;
+            }
         }
         return messages;
     }
 
     /** Concrete ServerPlayer subclass that is never constructed normally. */
     static final class ContextPlayer extends ServerPlayer {
+        private Capture context;
+
         ContextPlayer(
                 MinecraftServer server,
                 ServerLevel level,
@@ -209,48 +206,67 @@ final class JavaCommandContext {
             super(server, level, profile, information);
         }
 
+        void bind(Capture context) {
+            this.context = context;
+        }
+
+        private Capture activeContext(String method) {
+            Capture current = context;
+            if (current == null || current.closed) {
+                throw unsupported(method + " (command context is not active)");
+            }
+            return current;
+        }
+
+        @Override
+        public int getId() {
+            throw unsupported("player.getId()");
+        }
+
         @Override
         public UUID getUUID() {
-            return capture().uuid;
+            return activeContext("player.getUUID()").uuid;
         }
 
         @Override
         public GameProfile getGameProfile() {
-            return capture().profile;
+            return activeContext("player.getGameProfile()").profile;
         }
 
         @Override
         public Component getName() {
-            return Component.literal(capture().name);
+            return Component.literal(activeContext("player.getName()").name);
         }
 
         @Override
         public String getPlainTextName() {
-            return capture().name;
+            return activeContext("player.getPlainTextName()").name;
         }
 
         @Override
         public String getScoreboardName() {
-            return capture().name;
+            return activeContext("player.getScoreboardName()").name;
         }
 
         @Override
         public PermissionSet permissions() {
+            Capture current = activeContext("player.permissions()");
             return LevelBasedPermissionSet.forLevel(
-                    PermissionLevel.byId(capture().permissionLevel));
+                    PermissionLevel.byId(current.permissionLevel));
         }
 
         @Override
         public ServerStatsCounter getStats() {
-            return capture().stats;
+            return activeContext("player.getStats()").stats;
         }
 
         @Override
         public void sendSystemMessage(Component component) {
+            Capture current = activeContext("player.sendSystemMessage()");
             if (component != null) {
                 String text = component.getString();
                 if (text != null && !text.isBlank()) {
-                    capture().messages.add(text);
+                    current.messages.add(text);
                 }
             }
         }
@@ -288,21 +304,35 @@ final class JavaCommandContext {
 
     /** Concrete ServerStatsCounter that is never constructed normally. */
     static final class ContextStatsCounter extends ServerStatsCounter {
+        private Capture context;
+
         ContextStatsCounter(MinecraftServer server, Path file) {
             super(server, file);
         }
 
+        void bind(Capture context) {
+            this.context = context;
+        }
+
+        private Capture activeContext(String method) {
+            Capture current = context;
+            if (current == null || current.closed) {
+                throw unsupported(method + " (command context is not active)");
+            }
+            return current;
+        }
+
         @Override
         public int getValue(Stat<?> stat) {
-            Capture capture = capture();
+            Capture current = activeContext("stats.getValue()");
             if (stat == null) {
                 throw unsupported("stats.getValue(null)");
             }
             if (Stats.CUSTOM.get(Stats.PLAY_TIME).equals(stat)) {
-                if (capture.playTimeTicks == null) {
+                if (current.playTimeTicks == null) {
                     throw unsupported("stats.getValue(minecraft:play_time) (value unavailable)");
                 }
-                return capture.playTimeTicks;
+                return current.playTimeTicks;
             }
             throw unsupported("stats.getValue(" + stat + ")");
         }

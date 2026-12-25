@@ -66,6 +66,11 @@ def player_context(uuid: str, name: str, permission: int, ticks: int | None = No
 
 
 def response_for(process: BridgeProcess, request_id: int) -> dict:
+    # wait_for consumes non-matching events into process.events; reuse them so
+    # out-of-order responses from concurrent workers are not lost.
+    for index, event in enumerate(process.events):
+        if event.get("type") == "command_response" and event.get("id") == request_id:
+            return process.events.pop(index)
     return process.wait_for(
         lambda event: event.get("type") == "command_response"
         and event.get("id") == request_id
@@ -107,6 +112,9 @@ def main() -> None:
                 "levels",
                 "otherstat",
                 "unsupported",
+                "playerid",
+                "remember",
+                "stale",
             }, commands_event
             process.wait_for(lambda event: event.get("type") == "ready")
 
@@ -177,6 +185,18 @@ def main() -> None:
             send_command(process, 14, "unsupported", source_permission=0, player=alice0)
             response = expect_error(process, 14, "UNSUPPORTED_CONTEXT")
             assert "player.level()" in response["message"], response
+            send_command(process, 20, "playerid", source_permission=0, player=alice0)
+            response = expect_error(process, 20, "UNSUPPORTED_CONTEXT")
+            assert "player.getId()" in response["message"], response
+
+            # A retained handle is bound to its invocation and cannot be reused later.
+            send_command(process, 21, "remember", source_permission=0, player=alice0)
+            response = response_for(process, 21)
+            assert response["status"] == "ok", response
+            assert response["text"] == "remembered:Alice", response
+            send_command(process, 22, "stale", source_permission=4, player=bob4)
+            response = expect_error(process, 22, "UNSUPPORTED_CONTEXT")
+            assert "not active" in response["message"], response
 
             # Invalid context is rejected without crashing the bridge.
             bad_player = player_context(ALICE_UUID, "Alice", 5, 10)
