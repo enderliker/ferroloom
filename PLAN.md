@@ -4451,3 +4451,104 @@ vanilla en silencio.**
    vanilla y generador con tests; política de advertencias/omisiones sin sustituciones
    silenciosas; verificación en instancia temporal aislada. No tocar el pin de
    Horizon ni `v0.1.0`.
+
+## 31. Implementación de variantes de bloque vanilla y prueba con candidatos MIT (rama `feat/block-variants`)
+
+### 31.1 Implementación
+
+Sin modificar el pin de Horizon (`c666da0`) ni `v0.1.0`:
+
+- **Metadatos**: `tools/fabric_json.py` aporta el parseo de `fabric.mod.json` con la
+  misma tolerancia que Fabric Loader (saltos de línea literales dentro de cadenas,
+  rechazo de `NaN`/`Infinity`, sin comentarios, comas finales ni comillas simples) y se
+  usa desde `tools/analyze_mod.py`, `tools/sync_content_mods.py` y
+  `tools/generate_content_mod.py`.
+- **Analizador**: se dejan de clasificar como bloqueo falsos positivos confirmados
+  (`PushReaction`, `RecipeType`, `Abilities`, `Ingredient`, clases vanilla de
+  plantilla/estados y entidades/API usadas solo en firmas) y se rechazan subclases de
+  bloque/ítem con métodos sobrescritos no representables. Las propiedades
+  `forceSolidOn`/`forceSolidOff` se siguen considerando no representables.
+- **Adaptador** (`FabricCommandAdapter`):
+  - `DoorBlock` → `minecraft:<BlockSetType>_door`; `FenceBlock` →
+    `minecraft:oak_fence`; `FenceGateBlock` → `minecraft:<WoodType>_fence_gate`;
+    `StairBlock` → plantilla vanilla con el mismo bloque base o
+    `minecraft:oak_stairs`; `SlabBlock` → `minecraft:oak_slab`; `WallBlock` →
+    `minecraft:cobblestone_wall`.
+  - La búsqueda de plantilla de escalera filtra ahora solo bloques vanilla: antes
+    podía devolver la propia escalera del mod (`newwalls:calcite_stairs`) como
+    plantilla.
+  - Subclases de plantilla admitidas solo si no declaran métodos ni interfaces
+    propias; `BlockItem` propio solo si es una subclase neutral; `Item` propio solo
+    permite sobrescribir `use(Level, Player, InteractionHand)`.
+  - Antes de recoger contenido se rellena `Item.BY_BLOCK` con los `BlockItem`
+    registrados por los mods, para que `Block.asItem()` (usado por
+    `CreativeModeTab.Output.accept(Block)`) no devuelva aire en pestañas creativas.
+  - `Bridge.modNamespaces` no reclama el namespace `c` de tags de convención Fabric
+    (Horizon rechaza declararlo en el manifiesto; el generador sigue copiando sus
+    tags sin incluirlo en `namespaces`).
+- **Fixture propio** (`tests/fixtures/block-variants`, `tools/build_block_variants_mod.py`
+  y `tools/test_block_variants.py`): registra puerta, valla, puerta de valla,
+  escalera, losa y muro con `BlockItem`, recursos y su test de generación/rechazo de
+  subclases con comportamiento.
+
+### 31.2 Pruebas automáticas
+
+Ejecutadas en local:
+
+- Todos los `tools/test_*.py` (15 scripts) pasan: `test_block_variants.py` genera las
+  6 variantes con sus plantillas, tags, blockstates, modelos, loot tables y rechaza la
+  subclase con `getShape` sobrescrito; `test_mod_analysis.py` cubre metadatos con
+  saltos de línea, comentarios/comas finales rechazados, `Abilities`/`Ingredient` y
+  `Item` con override; el resto de pruebas de bridge, comandos, ítems, contenido,
+  sincronización, resource loader, sonidos, pestañas, BlockItem vanilla y access
+  wideners también pasa.
+- `cargo fmt -- --check`, `cargo clippy --offline --all-targets -- -D warnings` y
+  `cargo test --offline`: 47 tests Rust pasan.
+
+### 31.3 Verificación headless del fixture propio
+
+En instancia temporal nueva (`/tmp/opencode/fl-block-variants/run4`, mundo
+`Variants4`, cliente del pin `c666da0`), con salida `command-output.jsonl` y código de
+salida 0:
+
+- **Puerta**: colocada en `half=lower`/`half=upper`; abierta con `use_block`
+  (`open=true` en ambas mitades); rota (aire en ambas posiciones); drop recogido
+  (`/clear` → `Removed 1 item(s)`).
+- **Valla**: dos vallas conectadas (`east=true`/`west=true`); rotas ambas; 2 drops
+  recogidos.
+- **Puerta de valla**: `open=false` → `use_block` → `open=true`; rota; drop recogido.
+- **Escalera**: colocada, rota y drop recogido.
+- **Losa**: `type=bottom`, rota y drop recogido.
+- **Muro**: dos muros conectados (`east=low`/`west=low`); rotos ambos; 2 drops
+  recogidos.
+- Resultado: 21 comprobaciones `/execute if block` correctas y 8 `/clear` con
+  `Removed 1 item(s)`; sin incidencias. Se usó terreno normal (sin `--test-terrain`;
+  con este pin, `--test-terrain` en nuestros arranques temporales se quedó en
+  `Selecting global world spawn`).
+
+### 31.4 Candidatos MIT probados en instancias temporales
+
+Los jars y assets de terceros se mantuvieron solo en `/tmp` (no se copiaron al repo).
+Licencias MIT comprobadas en `fabric.mod.json`/Modrinth:
+
+| Mod (versión) | ID | Analizador | Generación / ejecución |
+|---|---|---|---|
+| New Slabs, Stairs & Walls 2.0.23 | `newwalls` | `parcial`, 0 bloqueos | Genera **66 bloques** (0 ítems separados: los `BlockItem` son implícitos; 1119 ficheros) y arranca. En mundo temporal `NewWalls8`: 17 comprobaciones de colocación/estado/rotura correctas (escalera, losa, muro, valla, puerta de valla con apertura y bloque simple). Drops: solo `calcite_slab` se recogió; el resto de sus loot tables usan `conditions` con `{"condition":"minecraft:survives_explosion"}`, formato que Horizon no evalúa, mientras la losa no tiene esa condición. |
+| MoreBricks 2.0.0+26.3 | `morebricks` | `parcial` (`forceSolidOn`) | El generador rechaza el paquete: los muros invocan `forceSolidOn` (no representable), sus bloques se omiten y las referencias en tags/loot tables impiden generar un paquete parcial. No se ejecutó en juego. |
+| Log Stairs & Slabs 0.3.1+mc26.3 | `logstairs` | `parcial` (sin bloqueos tras aceptar `Abilities`) | Falla en `onInitialize`: `RuntimeException: Not a hookable fire block: Block{minecraft:fire}` desde `FlammableBlockRegistry`; el Mixin de `fabric-content-registries-v0` no se aplica en el bridge. No se ejecutó en juego. |
+
+Descartados antes de ejecutar por reglas de representabilidad: `gimme-some-block-variants`
+(`ButtonBlock`/`PressurePlateBlock`), `terracotta-things` (subclase de losa con métodos
+sobrescritos), `terracotta-stairs` (namespace inválido, recetas/API no representables)
+y Universal Wood (Mixins, block entities y lógica propia).
+
+### 31.5 Estado y actualización de `ferroloom-test`
+
+- Variantes de bloque vanilla implementadas y verificadas de extremo a extremo con el
+  fixture propio (colocar, abrir, conectar, romper y drops). Un mod MIT real
+  (`newwalls`) demuestra el flujo completo de generación/carga/colocación/estados/
+  rotura, con la limitación de drops descrita por el formato de sus loot tables.
+- `ferroloom-test` se actualizó sin abrir el juego: runtime del bridge en
+  `ferroloom/bridge`, `sync_content_mods.py` con 5 mods sin cambios, 2 omitidos y 0
+  fallos; los 68 ficheros de `saves/` conservaron el mismo SHA-256 antes y después y
+  no se tocaron logs, opciones ni historial.
