@@ -105,6 +105,26 @@ public final class UnsupportedCommandContextAnalysisMod implements ModInitialize
 }
 """
 
+
+API_REFS_SOURCE = """\
+package dev.ferroloom.fixture.analysis;
+
+import net.fabricmc.api.ModInitializer;
+import net.minecraft.world.entity.player.Abilities;
+import net.minecraft.world.item.crafting.Ingredient;
+
+public final class AnalysisApiRefsMod implements ModInitializer {
+    private static final Class<?>[] REFS = { Abilities.class, Ingredient.class };
+
+    @Override
+    public void onInitialize() {
+        if (REFS.length != 2) {
+            throw new IllegalStateException();
+        }
+    }
+}
+"""
+
 POTION_SOURCE = """\
 package dev.ferroloom.fixture.analysis;
 
@@ -241,6 +261,23 @@ def main() -> None:
         assert "Stats.JUMP" in partial_text, unsupported_context.partial
         assert "ServerPlayer.isCreative" in partial_text, unsupported_context.partial
         assert "ServerPlayer.getId" in partial_text, unsupported_context.partial
+
+        # Player abilities and datagen Ingredient are API references, not
+        # entity/recipe registrations: they must not block a mod.
+        api_refs_metadata = dict(metadata)
+        api_refs_metadata["id"] = "ferroloom_analysis_api_refs"
+        api_refs_metadata["entrypoints"] = {
+            "main": ["dev.ferroloom.fixture.analysis.AnalysisApiRefsMod"]
+        }
+        api_refs_jar = compile_jar(
+            tmp / "api-refs",
+            {"dev/ferroloom/fixture/analysis/AnalysisApiRefsMod.java": API_REFS_SOURCE},
+            api_refs_metadata,
+        )
+        api_refs = analyze_jar(api_refs_jar)
+        assert api_refs.verdict != "no compatible", (api_refs.blockers, api_refs.partial)
+        assert not any("Abilities" in reason for reason in api_refs.blockers), api_refs.blockers
+        assert not any("Ingredient" in reason for reason in api_refs.blockers), api_refs.blockers
 
         # Unsupported registry: definite blocker (no compatible, exit 2).
         potion_metadata = dict(metadata)

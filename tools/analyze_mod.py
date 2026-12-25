@@ -552,6 +552,7 @@ def classify_external_class(name: str) -> tuple[str, str] | None:
                 "net/minecraft/world/entity/InsideBlockEffectApplier",
                 "net/minecraft/world/entity/player/Player",
                 "net/minecraft/world/entity/player/Inventory",
+                "net/minecraft/world/entity/player/Abilities",
             }:
                 return None
             return ("blocker", f"entidades no representables ({name})")
@@ -560,6 +561,7 @@ def classify_external_class(name: str) -> tuple[str, str] | None:
         ):
             if name in {
                 "net/minecraft/world/item/crafting/RecipeType",
+                "net/minecraft/world/item/crafting/Ingredient",
                 "net/minecraft/world/item/recipe/RecipeType",
             }:
                 return None
