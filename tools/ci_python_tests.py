@@ -29,6 +29,9 @@ SKIPPED = {
     "test_access_widener.py": (
         "compila y ejecuta el adaptador de access wideners contra clases locales de Minecraft 26.3"
     ),
+    "test_block_variants.py": (
+        "compila y ejecuta el fixture de variantes contra clases locales de Minecraft 26.3"
+    ),
     "test_content_generation.py": (
         "compila el mod de contenido contra clases locales de Minecraft 26.3 y Fabric API real"
     ),

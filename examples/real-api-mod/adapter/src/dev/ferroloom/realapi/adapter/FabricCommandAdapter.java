@@ -47,13 +47,23 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.FenceBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.WallBlock;
+import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockSetType;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.block.state.properties.WoodType;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -417,6 +427,182 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
         return null;
     }
 
+    private static final Set<Class<?>> VARIANT_BLOCK_TEMPLATES = Set.of(
+            DoorBlock.class, FenceBlock.class, FenceGateBlock.class,
+            StairBlock.class, SlabBlock.class, WallBlock.class);
+
+    private static Map<Block, String> vanillaStairTemplates;
+
+    private static Class<?> variantTemplateBase(Class<?> blockClass) {
+        for (Class<?> current = blockClass; current != null && current != Object.class; current = current.getSuperclass()) {
+            if (VARIANT_BLOCK_TEMPLATES.contains(current)) {
+                return current;
+            }
+            if (current == Block.class) {
+                break;
+            }
+        }
+        return null;
+    }
+
+    private static List<String> classBehaviorProblems(Class<?> clazz, Class<?> base, boolean allowItemUse) {
+        List<String> problems = new ArrayList<>();
+        for (Class<?> current = clazz; current != null && current != base && current != Object.class; current = current.getSuperclass()) {
+            List<String> methods = new ArrayList<>();
+            for (Method method : current.getDeclaredMethods()) {
+                if (allowItemUse
+                        && method.getName().equals("use")
+                        && method.getParameterCount() == 3
+                        && method.getParameterTypes()[0] == Level.class
+                        && method.getParameterTypes()[1] == Player.class
+                        && method.getParameterTypes()[2] == InteractionHand.class) {
+                    continue;
+                }
+                methods.add(method.getName());
+            }
+            if (!methods.isEmpty()) {
+                methods = new ArrayList<>(new LinkedHashSet<>(methods));
+                methods.sort(String::compareTo);
+                problems.add("class " + current.getName() + " declares methods " + methods);
+            }
+            if (current.getInterfaces().length > 0) {
+                List<String> interfaces = new ArrayList<>();
+                for (Class<?> iface : current.getInterfaces()) {
+                    interfaces.add(iface.getName());
+                }
+                interfaces.sort(String::compareTo);
+                problems.add("class " + current.getName() + " declares interfaces " + interfaces);
+            }
+        }
+        return problems;
+    }
+
+    private static boolean isNeutralSubclass(Class<?> clazz, Class<?> base) {
+        return clazz == base || classBehaviorProblems(clazz, base, false).isEmpty();
+    }
+
+    private static Object privateField(Class<?> owner, Object target, String name) throws ReflectiveOperationException {
+        Field field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
+    }
+
+    private static boolean booleanProperty(BlockBehaviour.Properties properties, String name) {
+        try {
+            Field field = BlockBehaviour.Properties.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field.getBoolean(properties);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot read BlockBehaviour.Properties." + name, e);
+        }
+    }
+
+    private static String vanillaTemplate(
+            String path, Class<?> expectedClass, List<String> problems, String source) {
+        Identifier templateId = Identifier.fromNamespaceAndPath("minecraft", path);
+        if (!BuiltInRegistries.BLOCK.containsKey(templateId)) {
+            problems.add("no vanilla template minecraft:" + path + " for " + source);
+            return null;
+        }
+        Block template = BuiltInRegistries.BLOCK.getValue(templateId);
+        if (template.getClass() != expectedClass) {
+            problems.add("template minecraft:" + path + " is "
+                    + template.getClass().getName() + ", expected " + expectedClass.getName());
+            return null;
+        }
+        return templateId.toString();
+    }
+
+    private static String stairTemplate(Block base) {
+        if (vanillaStairTemplates == null) {
+            Map<Block, String> templates = new LinkedHashMap<>();
+            for (Map.Entry<ResourceKey<Block>, Block> entry : BuiltInRegistries.BLOCK.entrySet()) {
+                Block candidate = entry.getValue();
+                if (candidate.getClass() != StairBlock.class) {
+                    continue;
+                }
+                try {
+                    Block candidateBase = (Block) privateField(StairBlock.class, candidate, "base");
+                    if (candidateBase != null) {
+                        templates.putIfAbsent(candidateBase, entry.getKey().identifier().toString());
+                    }
+                } catch (ReflectiveOperationException e) {
+                    throw new IllegalStateException("Cannot read StairBlock.base", e);
+                }
+            }
+            vanillaStairTemplates = templates;
+        }
+        return vanillaStairTemplates.get(base);
+    }
+
+    private static String blockTemplate(Block block, Class<?> baseClass, List<String> problems) {
+        switch (baseClass.getName()) {
+            case "net.minecraft.world.level.block.Block":
+                return "minecraft:stone";
+            case "net.minecraft.world.level.block.DoorBlock": {
+                BlockSetType type = ((DoorBlock) block).type();
+                if (type == null) {
+                    problems.add("door has no BlockSetType");
+                    return null;
+                }
+                return vanillaTemplate(type.name() + "_door", DoorBlock.class, problems,
+                        "BlockSetType." + type.name());
+            }
+            case "net.minecraft.world.level.block.FenceBlock":
+                return vanillaTemplate("oak_fence", FenceBlock.class, problems, "FenceBlock");
+            case "net.minecraft.world.level.block.FenceGateBlock": {
+                WoodType type;
+                try {
+                    type = (WoodType) privateField(FenceGateBlock.class, block, "type");
+                } catch (ReflectiveOperationException e) {
+                    problems.add("cannot read FenceGateBlock type: " + e.getMessage());
+                    return null;
+                }
+                if (type == null) {
+                    problems.add("fence gate has no WoodType");
+                    return null;
+                }
+                return vanillaTemplate(type.name() + "_fence_gate", FenceGateBlock.class,
+                        problems, "WoodType." + type.name());
+            }
+            case "net.minecraft.world.level.block.StairBlock": {
+                Block base;
+                try {
+                    base = (Block) privateField(StairBlock.class, block, "base");
+                } catch (ReflectiveOperationException e) {
+                    problems.add("cannot read StairBlock base: " + e.getMessage());
+                    return null;
+                }
+                String matched = base == null ? null : stairTemplate(base);
+                if (matched != null) {
+                    return matched;
+                }
+                return vanillaTemplate("oak_stairs", StairBlock.class, problems, "StairBlock");
+            }
+            case "net.minecraft.world.level.block.SlabBlock":
+                return vanillaTemplate("oak_slab", SlabBlock.class, problems, "SlabBlock");
+            case "net.minecraft.world.level.block.WallBlock":
+                return vanillaTemplate("cobblestone_wall", WallBlock.class, problems, "WallBlock");
+            default:
+                problems.add("block class " + block.getClass().getName()
+                        + " is not representable yet (only simple Block and vanilla block variants)");
+                return null;
+        }
+    }
+
+    private static List<String> blockClassProblems(Block block) {
+        Class<?> cls = block.getClass();
+        if (cls == Block.class) {
+            return new ArrayList<>();
+        }
+        Class<?> base = variantTemplateBase(cls);
+        if (base == null) {
+            return List.of("block class " + cls.getName()
+                    + " is not representable yet (only simple Block and vanilla block variants)");
+        }
+        return classBehaviorProblems(block.getClass(), base, false);
+    }
+
     private static void collectBlocks(
             Collection<String> namespaces,
             Map<Block, Item> blockItems,
@@ -429,21 +615,27 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
             Block block = entry.getValue();
             String className = block.getClass().getName();
             BlockState state = block.defaultBlockState();
-            List<String> problems = new ArrayList<>();
-            if (!"net.minecraft.world.level.block.Block".equals(className)) {
-                problems.add("block class " + className
-                        + " is not representable yet (only simple net.minecraft.world.level.block.Block)");
-            }
+            List<String> problems = new ArrayList<>(blockClassProblems(block));
+            Class<?> templateBaseClass = block.getClass() == Block.class
+                    ? Block.class
+                    : variantTemplateBase(block.getClass());
+            String template = templateBaseClass == null
+                    ? null
+                    : blockTemplate(block, templateBaseClass, problems);
             if (block instanceof EntityBlock || state.hasBlockEntity()) {
                 problems.add("block entity is not representable yet");
             }
             Collection<Property<?>> stateProperties = block.getStateDefinition().getProperties();
-            if (!stateProperties.isEmpty()) {
+            if (templateBaseClass == Block.class && !stateProperties.isEmpty()) {
                 List<String> names = new ArrayList<>();
                 for (Property<?> property : stateProperties) {
                     names.add(property.getName());
                 }
                 problems.add("block state properties " + names + " are not representable yet");
+            }
+            if (booleanProperty(block.properties(), "forceSolidOn")
+                    || booleanProperty(block.properties(), "forceSolidOff")) {
+                problems.add("forceSolidOn/forceSolidOff is not representable");
             }
             String sound = soundBlockId(state.getSoundType());
             if (sound == null) {
@@ -465,7 +657,7 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
             BlockRegistration registration = new BlockRegistration();
             registration.id = id.toString();
             registration.javaClass = className;
-            registration.template = "minecraft:stone";
+            registration.template = template;
             registration.properties.put("hardness", block.defaultDestroyTime());
             registration.properties.put("explosion_resistance", block.getExplosionResistance());
             registration.properties.put("requires_tool", state.requiresCorrectToolForDrops());
@@ -503,11 +695,11 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                         + " differs from the block id; block skipped (not substituted)");
                 continue;
             }
-            if (!"net.minecraft.world.item.BlockItem".equals(blockItem.getClass().getName())) {
+            if (!isNeutralSubclass(blockItem.getClass(), BlockItem.class)) {
                 result.omittedBlocks.add(id.toString());
                 result.warnings.add("block " + id + ": block item class "
                         + blockItem.getClass().getName()
-                        + " is not representable yet; block skipped");
+                        + " overrides behavior and is not representable; block skipped");
                 continue;
             }
             String descriptionId = blockItem.getDescriptionId();
@@ -577,16 +769,23 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                     }
                     continue;
                 }
-                if (!"net.minecraft.world.item.BlockItem".equals(item.getClass().getName())) {
+                if (!isNeutralSubclass(item.getClass(), BlockItem.class)) {
                     result.omittedItems.add(id.toString());
                     result.warnings.add("item " + id + ": BlockItem class "
                             + item.getClass().getName()
-                            + " is not representable yet; item skipped");
+                            + " overrides behavior and is not representable; item skipped");
                     continue;
                 }
                 if (blockId != null) {
                     block = blockId.toString();
                 }
+            } else if (!itemClassSupported(item.getClass())) {
+                List<String> problems = itemClassProblems(item.getClass());
+                result.omittedItems.add(id.toString());
+                result.warnings.add("item " + id + ": item class "
+                        + item.getClass().getName()
+                        + " has unrepresentable behavior: " + problems + "; item skipped");
+                continue;
             }
             ItemStack stack = new ItemStack(item);
             ContentRegistration registration = new ContentRegistration(
@@ -674,20 +873,61 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
         return JavaItemContext.invoke(item, interactionHand, playerUuid, playerName, playerPos);
     }
 
+    private static final Map<String, String> ITEM_TEMPLATES = Map.of(
+            "net.minecraft.world.item.Item", "minecraft:stick",
+            "net.minecraft.world.item.SwordItem", "minecraft:iron_sword",
+            "net.minecraft.world.item.PickaxeItem", "minecraft:iron_pickaxe",
+            "net.minecraft.world.item.AxeItem", "minecraft:iron_axe",
+            "net.minecraft.world.item.ShovelItem", "minecraft:iron_shovel",
+            "net.minecraft.world.item.HoeItem", "minecraft:iron_hoe",
+            "net.minecraft.world.item.ShearsItem", "minecraft:shears",
+            "net.minecraft.world.item.FishingRodItem", "minecraft:fishing_rod",
+            "net.minecraft.world.item.BowItem", "minecraft:bow");
+
+    private static Class<?> itemBaseClass(Class<?> itemClass) {
+        for (Class<?> current = itemClass; current != null && current != Object.class; current = current.getSuperclass()) {
+            if (ITEM_TEMPLATES.containsKey(current.getName())
+                    || current == BlockItem.class) {
+                return current;
+            }
+        }
+        return null;
+    }
+
+    private static boolean itemClassSupported(Class<?> itemClass) {
+        Class<?> base = itemBaseClass(itemClass);
+        if (base == null) {
+            return false;
+        }
+        if (base == BlockItem.class) {
+            return isNeutralSubclass(itemClass, BlockItem.class);
+        }
+        return classBehaviorProblems(itemClass, base, true).isEmpty();
+    }
+
+    private static List<String> itemClassProblems(Class<?> itemClass) {
+        Class<?> base = itemBaseClass(itemClass);
+        if (base == null) {
+            return List.of("item class " + itemClass.getName()
+                    + " is not a supported vanilla item or BlockItem");
+        }
+        if (base == BlockItem.class) {
+            return classBehaviorProblems(itemClass, BlockItem.class, false);
+        }
+        return classBehaviorProblems(itemClass, base, true);
+    }
+
     private static String templateForItem(Item item) {
-        String className = item.getClass().getName();
-        return switch (className) {
-            case "net.minecraft.world.item.Item" -> "minecraft:stick";
-            case "net.minecraft.world.item.SwordItem" -> "minecraft:iron_sword";
-            case "net.minecraft.world.item.PickaxeItem" -> "minecraft:iron_pickaxe";
-            case "net.minecraft.world.item.AxeItem" -> "minecraft:iron_axe";
-            case "net.minecraft.world.item.ShovelItem" -> "minecraft:iron_shovel";
-            case "net.minecraft.world.item.HoeItem" -> "minecraft:iron_hoe";
-            case "net.minecraft.world.item.ShearsItem" -> "minecraft:shears";
-            case "net.minecraft.world.item.FishingRodItem" -> "minecraft:fishing_rod";
-            case "net.minecraft.world.item.BowItem" -> "minecraft:bow";
-            default -> "minecraft:stick";
-        };
+        for (Class<?> current = item.getClass(); current != null && current != Object.class; current = current.getSuperclass()) {
+            String template = ITEM_TEMPLATES.get(current.getName());
+            if (template != null) {
+                return template;
+            }
+            if (current == BlockItem.class) {
+                return "minecraft:stick";
+            }
+        }
+        return "minecraft:stick";
     }
 
     @SuppressWarnings("unchecked")
