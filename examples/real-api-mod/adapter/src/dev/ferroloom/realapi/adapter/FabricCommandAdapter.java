@@ -517,6 +517,10 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
         if (vanillaStairTemplates == null) {
             Map<Block, String> templates = new LinkedHashMap<>();
             for (Map.Entry<ResourceKey<Block>, Block> entry : BuiltInRegistries.BLOCK.entrySet()) {
+                Identifier templateId = entry.getKey().identifier();
+                if (!"minecraft".equals(templateId.getNamespace())) {
+                    continue;
+                }
                 Block candidate = entry.getValue();
                 if (candidate.getClass() != StairBlock.class) {
                     continue;
@@ -722,9 +726,21 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
         }
     }
 
+    private static void populateBlockItemByBlock() {
+        // Vanilla fills Item.BY_BLOCK from BlockItem.registerBlocks during registry
+        // bootstrap. Mods' BlockItems registered after that are missing from the map,
+        // so Block.asItem() (used by CreativeModeTab.Output.accept(Block)) would yield air.
+        for (Map.Entry<ResourceKey<Item>, Item> entry : BuiltInRegistries.ITEM.entrySet()) {
+            if (entry.getValue() instanceof BlockItem blockItem) {
+                blockItem.registerBlocks(Item.BY_BLOCK, blockItem);
+            }
+        }
+    }
+
     @Override
     public ContentCollection collectContent(Collection<String> namespaces) throws Exception {
         bindComponents(namespaces);
+        populateBlockItemByBlock();
         ContentCollection result = new ContentCollection();
         Map<Block, Item> blockItems = new IdentityHashMap<>();
         for (Map.Entry<ResourceKey<Item>, Item> entry : BuiltInRegistries.ITEM.entrySet()) {

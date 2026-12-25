@@ -440,8 +440,11 @@ final class Bridge {
                     if (!entry.isDirectory()
                             && (name.startsWith("assets/") || name.startsWith("data/"))) {
                         String[] parts = name.split("/", 3);
+                        // "c" is Fabric's convention-tag namespace; Horizon rejects
+                        // claiming it in a mod manifest ("only to add to its tags").
                         if (parts.length == 3 && !parts[1].isEmpty()
-                                && !"minecraft".equals(parts[1])) {
+                                && !"minecraft".equals(parts[1])
+                                && !"c".equals(parts[1])) {
                             namespaces.add(parts[1]);
                         }
                     }
