@@ -53,6 +53,58 @@ public final class SimpleAnalysisMod implements ModInitializer {
 }
 """
 
+COMMAND_CONTEXT_SOURCE = """\
+package dev.ferroloom.fixture.analysis;
+
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.stats.Stats;
+
+public final class CommandContextAnalysisMod implements ModInitializer {
+    @Override
+    public void onInitialize() {
+        CommandRegistrationCallback.EVENT.register((dispatcher, access, selection) ->
+                dispatcher.register(Commands.literal("playtime").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    int ticks = player.getStats().getValue(Stats.CUSTOM.get(Stats.PLAY_TIME));
+                    ctx.getSource().sendSuccess(
+                            () -> Component.literal("Playtime: " + ticks), false);
+                    return 1;
+                })));
+    }
+}
+"""
+
+UNSUPPORTED_COMMAND_CONTEXT_SOURCE = """\
+package dev.ferroloom.fixture.analysis;
+
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.stats.Stats;
+
+public final class UnsupportedCommandContextAnalysisMod implements ModInitializer {
+    @Override
+    public void onInitialize() {
+        CommandRegistrationCallback.EVENT.register((dispatcher, access, selection) ->
+                dispatcher.register(Commands.literal("unsupportedctx").executes(ctx -> {
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    boolean creative = player.isCreative();
+                    int jumps = player.getStats().getValue(Stats.CUSTOM.get(Stats.JUMP));
+                    int id = player.getId();
+                    ctx.getSource().sendSuccess(
+                            () -> Component.literal(creative + ":" + jumps + ":" + id), false);
+                    return 1;
+                })));
+    }
+}
+"""
+
 POTION_SOURCE = """\
 package dev.ferroloom.fixture.analysis;
 
@@ -150,6 +202,45 @@ def main() -> None:
         assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
         assert "Veredicto: compatible" in result.stdout, result.stdout
         assert not marker.exists(), "CLI analyzer executed mod code!"
+
+        # Supported command player context and play_time statistic.
+        context_metadata = dict(metadata)
+        context_metadata["id"] = "ferroloom_analysis_ctx"
+        context_metadata["entrypoints"] = {
+            "main": ["dev.ferroloom.fixture.analysis.CommandContextAnalysisMod"]
+        }
+        context_jar = compile_jar(
+            tmp / "context",
+            {"dev/ferroloom/fixture/analysis/CommandContextAnalysisMod.java": COMMAND_CONTEXT_SOURCE},
+            context_metadata,
+        )
+        context = analyze_jar(context_jar)
+        assert context.verdict == "compatible", (context.blockers, context.partial)
+        assert any("contexto de jugador" in reason for reason in context.supported), context.supported
+
+        # Unsupported player/statistic members must not be reported as compatible.
+        unsupported_context_metadata = dict(metadata)
+        unsupported_context_metadata["id"] = "ferroloom_analysis_badctx"
+        unsupported_context_metadata["entrypoints"] = {
+            "main": ["dev.ferroloom.fixture.analysis.UnsupportedCommandContextAnalysisMod"]
+        }
+        unsupported_context_jar = compile_jar(
+            tmp / "unsupported-context",
+            {
+                "dev/ferroloom/fixture/analysis/UnsupportedCommandContextAnalysisMod.java":
+                    UNSUPPORTED_COMMAND_CONTEXT_SOURCE
+            },
+            unsupported_context_metadata,
+        )
+        unsupported_context = analyze_jar(unsupported_context_jar)
+        assert unsupported_context.verdict == "parcial", (
+            unsupported_context.blockers,
+            unsupported_context.partial,
+        )
+        partial_text = " ".join(unsupported_context.partial)
+        assert "Stats.JUMP" in partial_text, unsupported_context.partial
+        assert "ServerPlayer.isCreative" in partial_text, unsupported_context.partial
+        assert "ServerPlayer.getId" in partial_text, unsupported_context.partial
 
         # Unsupported registry: definite blocker (no compatible, exit 2).
         potion_metadata = dict(metadata)

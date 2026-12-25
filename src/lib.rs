@@ -37,7 +37,7 @@ use mod_api::{
     self, Command, CommandArgumentValue, CommandSource, ConsoleLevel, Flow, Hand, Hooks, HostSide,
     InteractionResult, PlayerLoggedInEvent, PlayerLoggedOutEvent, RegisterCommandsEvent,
     RegistrationContext, RightClickItemEvent, RunModCommandEvent, ServerHost, ServerStartedEvent,
-    ServerStartingEvent, ServerStoppedEvent, ServerStoppingEvent, ServerTickEvent, Text,
+    ServerStartingEvent, ServerStoppedEvent, ServerStoppingEvent, ServerTickEvent, StatType, Text,
 };
 
 use crate::bridge::{
@@ -45,7 +45,7 @@ use crate::bridge::{
     MAX_COMMAND_DELIVERIES_PER_TICK, MAX_EVENT_DELIVERIES_PER_TICK,
     MAX_ITEM_USE_DELIVERIES_PER_TICK,
 };
-use crate::ipc::{LogLevel, PlayerEventKind};
+use crate::ipc::{CommandContext, CommandPlayerContext, LogLevel, PlayerEventKind};
 
 pub const MOD_ID: &str = "ferroloom";
 const SHUTDOWN_WAIT_GRACE: Duration = Duration::from_secs(1);
@@ -308,6 +308,37 @@ impl FerroLoom {
         }
     }
 
+    fn build_command_context(
+        host: &mut dyn ServerHost,
+        event: &RunModCommandEvent<'_>,
+    ) -> CommandContext {
+        let source_permission_level = event.source.permission().level();
+        let player = event.command.player().and_then(|player| {
+            let name = player.name(host)?;
+            let name = ipc::normalize_reply_text(&name, ipc::MAX_PLAYER_NAME_BYTES).0;
+            if name.is_empty() {
+                return None;
+            }
+            let permission_level = player.permission_level(host)?;
+            if permission_level > 4 {
+                return None;
+            }
+            let play_time_ticks = player
+                .stat(host, StatType::Custom, "minecraft:play_time")
+                .filter(|ticks| *ticks >= 0);
+            Some(CommandPlayerContext {
+                uuid: player.uuid(),
+                name,
+                permission_level,
+                play_time_ticks,
+            })
+        });
+        CommandContext {
+            source_permission_level,
+            player,
+        }
+    }
+
     fn handle_command(&self, host: &mut dyn ServerHost, event: &RunModCommandEvent<'_>) -> Flow {
         let Some(first_literal) = event.command.literals.first().map(String::as_str) else {
             return Flow::Continue;
@@ -323,9 +354,6 @@ impl FerroLoom {
                 let _ = host.commands().failure(Text::literal(message.to_owned()));
                 Flow::Cancel
             };
-            if !matches!(event.source, CommandSource::Player { .. }) {
-                return fail(host, "[FerroLoom] solo disponible para jugadores");
-            }
             if let Err(error) = runtime.command_acceptance() {
                 return fail(host, error.user_message());
             }
@@ -333,10 +361,15 @@ impl FerroLoom {
             if let Err(error) = ipc::validate_command_request(&command, &[]) {
                 return fail(host, &format!("[FerroLoom] {error}"));
             }
+            let context = Self::build_command_context(host, event);
+            if !ipc::validate_command_context(&context) {
+                return fail(host, "[FerroLoom] contexto de comando inválido");
+            }
             let Some(handle) = host.commands().detach_reply() else {
                 return fail(host, "[FerroLoom] no disponible");
             };
-            return match runtime.submit_command(handle, &command, &[]) {
+            return match runtime.submit_command_with_context(handle, &command, &[], Some(&context))
+            {
                 Ok(_) => Flow::Cancel,
                 Err(error) => fail(host, error.user_message()),
             };

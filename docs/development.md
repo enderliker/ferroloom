@@ -57,6 +57,7 @@ python3 tools/build_real_api_mod.py
 # 4. Pruebas automáticas.
 python3 tools/test_bridge.py
 python3 tools/test_real_api.py
+python3 tools/test_command_context.py
 python3 tools/test_item_use.py
 python3 tools/test_access_widener.py
 python3 tools/test_content_generation.py
@@ -80,6 +81,10 @@ Resultados esperados:
 
 - `tools/test_bridge.py`: `All 8 bridge tests passed.`
 - `tools/test_real_api.py`: `Real API command bridge test passed.`
+- `tools/test_command_context.py`: `Command context bridge test passed.` (contexto de
+  jugador, `minecraft:play_time`, niveles 0/4, comando restringido con `requires()`,
+  dos jugadores, `player.getId()` no soportado y handle retenido rechazado tras
+  terminar su invocación; sin jugador el mod recibe el error estándar).
 - `tools/test_item_use.py`: `Java item-use bridge test passed.` (ejecuta `Item.use` real,
   ítems sin override no anunciados, `UNSUPPORTED_CONTEXT` sin tumbar el bridge y acciones
   `give_item`/`remove_item`/`place_block`/`cooldown`).
@@ -203,7 +208,8 @@ Los workflows están en `.github/workflows/`:
   `wasm32-unknown-unknown` que necesita `cargo check --target wasm32-unknown-unknown`),
   instala `cargo-horizon-mod` del commit
   `c666da0ce8ba97d5542e9d321d40f9df10455e29`, prepara el SDK fijado con
-  `cargo horizon-mod check`, descarga los jars Java fijados por SHA-256 y ejecuta
+  `cargo horizon-mod check`, descarga los jars Java fijados por SHA-256 (con
+  reintentos y backoff ante 429/5xx transitorios, respetando `Retry-After`) y ejecuta
   `cargo fmt -- --check`, `cargo clippy --locked --all-targets -- -D warnings`,
   `cargo test --locked`, las pruebas Python sin Minecraft
   (`tools/ci_python_tests.py`) y `bash -n` de todos los `.sh` versionados.
@@ -225,12 +231,14 @@ el `github.token` del runner para crear el borrador.
 Minecraft o como omitido con su motivo; si aparece un test nuevo sin clasificar,
 falla. Además deja la lista en el log y en el resumen del job. En la actualidad:
 
-- Se ejecuta `tools/test_bridge.py` (bridge Java, Fabric Loader y jars de `runtime/`,
-  sin clases de Minecraft).
+- Se ejecutan `tools/test_bridge.py` (bridge Java, Fabric Loader y jars de
+  `runtime/`, sin clases de Minecraft) y `tools/test_fetch_jvm_libs.py` (reintentos,
+  backoff y `Retry-After` del descargador con un servidor HTTP local).
 - Se omiten, sin ejecutarlas ni marcarlas como aprobadas, porque necesitan una
   instalación local de Minecraft 26.3 para compilar o ejecutar contra sus clases:
-  `test_access_widener.py`, `test_content_generation.py`, `test_item_use.py`,
-  `test_mod_analysis.py`, `test_omitted_references.py`, `test_real_api.py`,
+  `test_access_widener.py`, `test_command_context.py`, `test_content_generation.py`,
+  `test_item_use.py`, `test_mod_analysis.py`, `test_omitted_references.py`,
+  `test_real_api.py`,
   `test_registry_registration.py`, `test_resource_loader.py`,
   `test_sounds_custom_tab.py`, `test_sync_content_mods.py` y
   `test_vanilla_block_item.py`.

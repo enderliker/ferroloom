@@ -20,6 +20,9 @@ RUNNABLE = {
     "test_bridge.py": (
         "usa el bridge Java, Fabric Loader y los jars de runtime/; no carga clases de Minecraft"
     ),
+    "test_fetch_jvm_libs.py": (
+        "prueba reintentos y backoff del descargador con un servidor HTTP local; no usa red externa"
+    ),
 }
 
 SKIPPED = {
@@ -28,6 +31,9 @@ SKIPPED = {
     ),
     "test_content_generation.py": (
         "compila el mod de contenido contra clases locales de Minecraft 26.3 y Fabric API real"
+    ),
+    "test_command_context.py": (
+        "compila el fixture de contexto de comandos y ejecuta el bridge con clases locales de Minecraft 26.3"
     ),
     "test_item_use.py": (
         "compila el fixture de Item.use y ejecuta el bridge con clases locales de Minecraft 26.3"

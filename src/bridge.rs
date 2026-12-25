@@ -1122,6 +1122,28 @@ impl BridgeRuntime {
         command: &str,
         args: &[String],
     ) -> Result<u64, CommandSubmitError> {
+        self.submit_command_inner(handle, command, args, None)
+    }
+
+    /// Enqueues a command with optional player/source context. A bridge older than
+    /// protocol 6 receives the legacy request without context.
+    pub fn submit_command_with_context(
+        &self,
+        handle: CommandReplyHandle,
+        command: &str,
+        args: &[String],
+        context: Option<&ipc::CommandContext>,
+    ) -> Result<u64, CommandSubmitError> {
+        self.submit_command_inner(handle, command, args, context)
+    }
+
+    fn submit_command_inner(
+        &self,
+        handle: CommandReplyHandle,
+        command: &str,
+        args: &[String],
+        context: Option<&ipc::CommandContext>,
+    ) -> Result<u64, CommandSubmitError> {
         if self.state() != BridgeState::Ready {
             return Err(CommandSubmitError::Unavailable);
         }
@@ -1146,7 +1168,12 @@ impl BridgeRuntime {
             commands.next_id = 1;
         }
         let session = commands.session;
-        let line = ipc::encode_command_request(id, command, args);
+        let context = if self.protocol() >= ipc::COMMAND_CONTEXT_PROTOCOL_VERSION {
+            context
+        } else {
+            None
+        };
+        let line = ipc::encode_command_request(id, command, args, context);
         commands.pending.insert(
             id,
             PendingRequest {
@@ -2687,6 +2714,101 @@ mod tests {
         let deliveries = runtime.drain_command_work(Instant::now(), 32);
         assert_eq!(deliveries.len(), 1);
         assert_eq!(deliveries[0].text, "Hello, Ender!");
+        finish_fake_bridge(&runtime, handle);
+    }
+
+    #[cfg(unix)]
+    fn spawn_capturing_command_bridge(
+        temp: &TempDir,
+        label: &str,
+        protocol: u64,
+        capture: &Path,
+    ) -> (Arc<BridgeRuntime>, JoinHandle<()>) {
+        let bridge_dir = temp.path().join("bridge");
+        std::fs::create_dir_all(&bridge_dir).unwrap();
+        std::fs::write(bridge_dir.join("ferroloom-bridge.jar"), b"").unwrap();
+        let java = temp.path().join(format!("java-{label}"));
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' '{{\"type\":\"hello\",\"protocol\":{protocol},\"bridge\":\"fake\",\"java\":\"25\",\"fabricLoader\":\"0.20.1\"}}' '{{\"type\":\"ready\",\"mods\":0}}'\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '{}'\n  case \"$line\" in *'\"shutdown\"'*) exit 0;; esac\ndone\n",
+            capture.display()
+        );
+        write_script(&java, &script);
+        let config = fake_config(temp, java, bridge_dir);
+        let runtime = Arc::new(BridgeRuntime::new());
+        let handle = spawn_supervisor(config, runtime.clone(), Duration::from_millis(250))
+            .expect("spawn capturing fake bridge");
+        assert!(runtime.wait_for_ready(Duration::from_secs(3)));
+        (runtime, handle)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_context_is_sent_on_v6_and_omitted_for_older_protocols() {
+        let temp = TempDir::new("command-context-v6");
+        let capture = temp.path().join("captured-v6.jsonl");
+        std::fs::write(&capture, "").unwrap();
+        let (runtime, handle) = spawn_capturing_command_bridge(&temp, "context-v6", 6, &capture);
+        runtime.begin_server_session();
+        let context = ipc::CommandContext {
+            source_permission_level: 0,
+            player: Some(ipc::CommandPlayerContext {
+                uuid: 0x069a79f4_44e9_4726_a5be_fca90e38aaf5,
+                name: "Ender".to_owned(),
+                permission_level: 4,
+                play_time_ticks: Some(1234),
+            }),
+        };
+        runtime
+            .submit_command_with_context(
+                CommandReplyHandle::new(10),
+                "playtime",
+                &[],
+                Some(&context),
+            )
+            .expect("submit context command");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let contents = loop {
+            let text = std::fs::read_to_string(&capture).unwrap();
+            if !text.is_empty() || Instant::now() >= deadline {
+                break text;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(contents.lines().count(), 1, "unexpected input: {contents}");
+        assert!(
+            contents.contains(r#""sourcePermissionLevel":0"#),
+            "{contents}"
+        );
+        assert!(
+            contents.contains(r#""player":{"uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"Ender","permissionLevel":4,"playTimeTicks":1234}"#),
+            "{contents}"
+        );
+        finish_fake_bridge(&runtime, handle);
+
+        let temp = TempDir::new("command-context-v5");
+        let capture = temp.path().join("captured-v5.jsonl");
+        std::fs::write(&capture, "").unwrap();
+        let (runtime, handle) = spawn_capturing_command_bridge(&temp, "context-v5", 5, &capture);
+        runtime.begin_server_session();
+        runtime
+            .submit_command_with_context(
+                CommandReplyHandle::new(11),
+                "playtime",
+                &[],
+                Some(&context),
+            )
+            .expect("submit legacy command");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let contents = loop {
+            let text = std::fs::read_to_string(&capture).unwrap();
+            if !text.is_empty() || Instant::now() >= deadline {
+                break text;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(contents.lines().count(), 1, "unexpected input: {contents}");
+        assert!(!contents.contains("sourcePermissionLevel"), "{contents}");
+        assert!(!contents.contains("\"player\""), "{contents}");
         finish_fake_bridge(&runtime, handle);
     }
 

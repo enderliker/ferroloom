@@ -17,6 +17,12 @@ public interface FabricCommandBridge {
     /** Returns whether {@code command} starts with a literal registered by a Fabric mod. */
     boolean hasCommand(String command);
 
-    /** Executes a command line and returns the chat messages captured from the source. */
-    List<String> execute(String command) throws Exception;
+    /**
+     * Executes a command line and returns the chat messages captured from the source.
+     * {@code player} is null when the command source has no player (console, command
+     * block, ...); the adapter must not invent a player in that case.
+     */
+    List<String> execute(
+            String command, int sourcePermissionLevel, CommandPlayerContext player)
+            throws Exception;
 }
