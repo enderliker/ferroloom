@@ -315,8 +315,8 @@ def main() -> None:
         assert other.verdict == "no compatible", (other.blockers, other.partial)
         assert any("fabric-networking-api-v1" in reason for reason in other.blockers), other.blockers
 
-        # Partial: a custom Item subclass cannot be verified statically.
-        partial_source = """\
+        # A behavior-neutral Item subclass (only a constructor) is accepted.
+        neutral_item_source = """\
 package dev.ferroloom.fixture.analysis;
 
 import net.minecraft.world.item.Item;
@@ -327,20 +327,84 @@ public final class ExtraItem extends Item {
     }
 }
 """
-        partial_jar = compile_jar(
-            tmp / "partial",
+        neutral_jar = compile_jar(
+            tmp / "neutral-item",
             {
                 "dev/ferroloom/fixture/analysis/SimpleAnalysisMod.java": SIMPLE_SOURCE.replace(
-                    "__MARKER__", str(tmp / "partial-marker.txt")
+                    "__MARKER__", str(tmp / "neutral-marker.txt")
                 ),
-                "dev/ferroloom/fixture/analysis/ExtraItem.java": partial_source,
+                "dev/ferroloom/fixture/analysis/ExtraItem.java": neutral_item_source,
             },
             metadata,
             resources,
         )
-        partial = analyze_jar(partial_jar)
-        assert partial.verdict == "parcial", (partial.blockers, partial.partial)
-        assert any("clase de ítem propia" in reason for reason in partial.partial), partial.partial
+        neutral = analyze_jar(neutral_jar)
+        assert neutral.verdict == "compatible", (neutral.blockers, neutral.partial)
+        assert any("subclase sin comportamiento propio" in reason for reason in neutral.supported), neutral.supported
+
+        # Any overridden non-representable Item method rejects the mod.
+        bad_item_source = """\
+package dev.ferroloom.fixture.analysis;
+
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.RecipeType;
+
+public final class ExtraItem extends Item {
+    public ExtraItem(Item.Properties properties) {
+        super(properties);
+    }
+
+    public int getBurnTime(ItemStack stack, RecipeType<?> recipeType) {
+        return 120;
+    }
+}
+"""
+        bad_item_jar = compile_jar(
+            tmp / "bad-item",
+            {
+                "dev/ferroloom/fixture/analysis/SimpleAnalysisMod.java": SIMPLE_SOURCE.replace(
+                    "__MARKER__", str(tmp / "bad-item-marker.txt")
+                ),
+                "dev/ferroloom/fixture/analysis/ExtraItem.java": bad_item_source,
+            },
+            metadata,
+            resources,
+        )
+        bad_item = analyze_jar(bad_item_jar)
+        assert bad_item.verdict == "no compatible", (bad_item.blockers, bad_item.partial)
+        assert any("métodos no representables" in reason and "getBurnTime" in reason for reason in bad_item.blockers), bad_item.blockers
+
+        # Fabric Loader accepts literal newlines in fabric.mod.json strings; the
+        # analyzer must accept the same metadata instead of rejecting it.
+        newline_jar = tmp / "newline-metadata.jar"
+        raw_metadata = json.dumps({**metadata, "description": "line one\nline two"}).replace(
+            "\\n", "\n"
+        )
+        with zipfile.ZipFile(simple_jar) as source, zipfile.ZipFile(newline_jar, "w") as target:
+            for item in source.infolist():
+                data = source.read(item.filename)
+                if item.filename == "fabric.mod.json":
+                    data = raw_metadata.encode("utf-8")
+                target.writestr(item, data)
+        newline = analyze_jar(newline_jar)
+        assert newline.verdict == "compatible", (newline.blockers, newline.partial)
+
+        # Comment/trailing-comma JSON is still rejected, like Fabric Loader.
+        for label, raw in [
+            ("comment", json.dumps(metadata) + "// not json"),
+            ("trailing-comma", json.dumps(metadata)[:-1] + ",}"),
+        ]:
+            bad_meta_jar = tmp / f"bad-metadata-{label}.jar"
+            with zipfile.ZipFile(simple_jar) as source, zipfile.ZipFile(bad_meta_jar, "w") as target:
+                for item in source.infolist():
+                    data = source.read(item.filename)
+                    if item.filename == "fabric.mod.json":
+                        data = raw.encode("utf-8")
+                    target.writestr(item, data)
+            bad_meta = analyze_jar(bad_meta_jar)
+            assert bad_meta.verdict == "no compatible", (label, bad_meta.blockers)
+            assert any("fabric.mod.json inválido" in reason for reason in bad_meta.blockers), bad_meta.blockers
 
         # Mixin declaration: blocker; missing main class: blocker; invalid jar: error.
         mixin_jar = tmp / "mixin.jar"

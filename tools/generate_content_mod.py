@@ -20,6 +20,7 @@ from pathlib import Path
 
 from build_real_api_mod import GAME_CLASSPATH_FILE, build_real_api_mod
 from common import BUILD, ROOT
+from fabric_json import loads_fabric_json
 from test_bridge import BridgeProcess
 
 HORIZON_ID = re.compile(r"^[a-z0-9_]{1,64}$")
@@ -273,7 +274,7 @@ def generate_content_mod(
     if not mod_jar.is_file():
         raise RuntimeError(f"mod jar not found: {mod_jar}")
     with zipfile.ZipFile(mod_jar) as jar:
-        metadata = json.loads(jar.read("fabric.mod.json"))
+        metadata = loads_fabric_json(jar.read("fabric.mod.json"))
 
     if game_classpath is None:
         game_classpath = prepare_generator()

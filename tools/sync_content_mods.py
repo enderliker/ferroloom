@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from build_real_api_mod import GAME_CLASSPATH_FILE
+from fabric_json import loads_fabric_json
 from generate_content_mod import generate_content_mod, prepare_generator
 
 STATE_SCHEMA = 1
@@ -58,8 +59,8 @@ def read_mod_metadata(jar_path: Path) -> dict:
     try:
         with zipfile.ZipFile(jar_path) as archive:
             raw = archive.read("fabric.mod.json")
-        metadata = json.loads(raw.decode("utf-8"))
-    except (OSError, KeyError, zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        metadata = loads_fabric_json(raw)
+    except (OSError, KeyError, zipfile.BadZipFile, UnicodeDecodeError, ValueError) as exc:
         raise RuntimeError(f"cannot read fabric.mod.json: {exc}") from exc
     if not isinstance(metadata, dict):
         raise RuntimeError("fabric.mod.json is not a JSON object")
