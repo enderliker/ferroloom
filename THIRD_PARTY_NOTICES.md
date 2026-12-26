@@ -30,7 +30,7 @@ compatibles con GPL-3.0-only:
 
 Se enlazan estáticamente en el `.hmod` nativo y se fijan en `Cargo.lock`. Las
 licencias son las declaradas por cada crate en `cargo metadata`; las de Horizon
-proceden del SDK fijado (`c666da0ce8ba97d5542e9d321d40f9df10455e29`).
+proceden del SDK fijado (`0342a42bd8279d6d5ba4b06ef6f3271b797f5667`).
 
 | Crate | Versión | Licencia | Origen |
 |---|---|---|---|
@@ -89,7 +89,7 @@ proceden del SDK fijado (`c666da0ce8ba97d5542e9d321d40f9df10455e29`).
 - **Horizon** (`horizon-mod-api` y crates del SDK): LGPL-3.0-or-later,
   Copyright (c) 2026 Ludovic Marie y los colaboradores de Horizon; texto en
   `LICENSES/LGPL-3.0.txt`. Commit fijado:
-  `c666da0ce8ba97d5542e9d321d40f9df10455e29`.
+  `0342a42bd8279d6d5ba4b06ef6f3271b797f5667`.
 - **horizon-mod-template**: MIT, Copyright (c) 2026 Horizon contributors; usado como
   base estructural del mod nativo. Texto en `LICENSES/MIT.txt`.
 - **Traslados/compilación de módulos de juego de Horizon**: los artefactos generados
@@ -103,7 +103,7 @@ usarlos. Todos los jars se usan sin modificar.
 | Componente | Versión | Licencia | Autor / origen |
 |---|---|---|---|
 | Fabric Loader | 0.20.1 | Apache-2.0 | FabricMC — https://github.com/FabricMC/fabric-loader |
-| Fabric API | 0.170.0+26.3 | Apache-2.0 | FabricMC — https://github.com/FabricMC/fabric |
+| Fabric API | 0.170.1+26.4.1 | Apache-2.0 | FabricMC — https://github.com/FabricMC/fabric |
 | ASM (`asm`, `asm-analysis`, `asm-commons`, `asm-tree`, `asm-util`) | 9.10.1 | BSD-3-Clause | INRIA / OW2 — https://asm.ow2.io |
 | SLF4J API | 2.0.16 | MIT | QOS.ch — https://www.slf4j.org |
 | Gson | 2.14.0 | Apache-2.0 | Google — https://github.com/google/gson |
@@ -122,11 +122,11 @@ The Apache Software Foundation (http://www.apache.org/).
 
 ## Herramientas externas no distribuidas
 
-- **Minecraft: Java Edition 26.3**: software propietario de Mojang/Microsoft. No se
+- **Minecraft: Java Edition 26.4.1**: software propietario de Mojang/Microsoft. No se
   distribuye; FerroLoom lee las clases/librerías de la instalación local del usuario
   para construir el adaptador y ejecutar el bridge.
 - **JDK 25** (probado con Temurin 25.0.5.1), **Python 3.10+**, **Rust/rustup** y
-  **Horizon launcher** (`c666da0`): herramientas del sistema, no se incluyen en el
+  **Horizon launcher** (`0342a42`): herramientas del sistema, no se incluyen en el
   repositorio.
 
 ## Mods Fabric de terceros probados (no distribuidos)
@@ -134,10 +134,12 @@ The Apache Software Foundation (http://www.apache.org/).
 Estos jars se probaron en instancias temporales y solo se referencian en la
 documentación; no están en el repositorio ni en el historial de git.
 
-| Mod | Versión | Licencia | Resultado con FerroLoom 0.1.0 |
+| Mod | Versión | Licencia | Resultado con FerroLoom |
 |---|---|---|---|
-| Compressed Blocks | 1.0.3 | CC0-1.0 | Compatible: ítems y recetas funcionan |
-| Craft Infested Blocks | 1.0.0 | MIT | Compatible: recetas y advancements funcionan |
-| Simple Playtime Command | 1.1.0+mc26.3 | MIT | Parcial: comando registrado, falla sin jugador real |
-| Unobtainable Blocks | 1.4.0+mc26.3 | MIT | Compatible: 7 `BlockItem` de bloques vanilla colocan |
-| Stacked Blocks | 26.09.15-26.3-fabric | MIT | Parcial: bloques, recetas y pestaña propios funcionan; se omiten dos archivos del namespace `minecraft` |
+| Compressed Blocks | 1.0.3 (26.3); 1.0.4 solo 26.4 | CC0-1.0 | 26.3: ítems y recetas funcionan; 26.4.1: sin versión declarada; 1.0.4 rechazado por `version: unspecified` |
+| Craft Infested Blocks | 1.0.0 (Modrinth 1.0.0+mod; también declara 26.4.1) | MIT | 26.4.1: con ventana en `ferroloom-264`; en headless: 7 recetas y advancements, `/recipe give` desbloquea |
+| Simple Playtime Command | 1.1.0+mc26.3 | MIT | Sin versión 26.4.1; 26.3: headless `/playtime` funciona con contexto de jugador |
+| Unobtainable Blocks | 1.4.0+mc26.3 | MIT | Sin versión 26.4.1; 26.3: 7 `BlockItem` de bloques vanilla colocan |
+| Stacked Blocks | 26.09.15-26.3-fabric | MIT | Sin versión 26.4.1; 26.3: parcial (dos archivos del namespace `minecraft` omitidos) |
+| New Slabs, Stairs & Walls | 2.0.23 (Modrinth 2.0.23+fabric-26.4) | MIT | 26.4.1: con ventana en `ferroloom-264`; en headless: parcial (entrypoints client/server), 5 bloques variantes colocados/rotos con drops, 66 bloques generados |
+| MoreBricks | 2.0.0+26.3 | MIT | Sin versión 26.4.1; 26.3: parcial, 12 bloques y 45 recetas |

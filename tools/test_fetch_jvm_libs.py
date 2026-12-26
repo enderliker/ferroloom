@@ -141,6 +141,16 @@ def test_parses_retry_after_http_date() -> None:
     assert 25.0 <= delay <= 30.0, delay
 
 
+def test_caps_retry_after_at_max_backoff() -> None:
+    headers = Message()
+    headers["Retry-After"] = "120"
+    error = urllib.error.HTTPError(
+        "http://example.invalid/artifact.jar", 429, "Too Many Requests", headers, None
+    )
+    delay = fetch_jvm_libs._retry_delay(1, error)
+    assert delay == fetch_jvm_libs.MAX_BACKOFF_SECONDS == 60.0, delay
+
+
 def main() -> int:
     tests = [
         test_retries_429_and_honors_retry_after,
@@ -148,6 +158,7 @@ def main() -> int:
         test_does_not_retry_not_found,
         test_gives_up_after_max_attempts,
         test_parses_retry_after_http_date,
+        test_caps_retry_after_at_max_backoff,
     ]
     for test in tests:
         test()

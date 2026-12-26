@@ -39,7 +39,8 @@ STATE_SCHEMA = 1
 # .hmod files from older rules must be regenerated before they are trusted.
 # v2: legacy block_state_property conditions are emitted as 26.3 match_block.
 # v3: forceSolidOn accepted when the chosen vanilla template already enables it.
-GENERATION_VERSION = 3
+# v4: Minecraft 26.4.1 block sound-set mapping and content target.
+GENERATION_VERSION = 4
 DEFAULT_OUT = sys.stdout
 
 
@@ -412,9 +413,14 @@ def main() -> int:
     parser.add_argument("--horizon-mods-dir", type=Path, default=None)
     parser.add_argument("--enabled-file", type=Path, default=None)
     parser.add_argument("--state-file", type=Path, default=None)
+    parser.add_argument(
+        "--fail-on-error",
+        action="store_true",
+        help="return exit status 1 if any mod failed (all mods are still processed)",
+    )
     args = parser.parse_args()
     try:
-        sync_content_mods(
+        report = sync_content_mods(
             args.instance_dir,
             mods_dir=args.mods_dir,
             horizon_mods_dir=args.horizon_mods_dir,
@@ -423,6 +429,8 @@ def main() -> int:
         )
     except Exception as exc:
         print(f"[ferroloom] ERROR: {exc}", file=sys.stderr)
+        return 1
+    if args.fail_on_error and report.failed:
         return 1
     return 0
 

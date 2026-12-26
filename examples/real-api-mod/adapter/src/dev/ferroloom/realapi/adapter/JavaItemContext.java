@@ -249,12 +249,9 @@ final class JavaItemContext {
                 ServerLevelData data,
                 ResourceKey<Level> dimension,
                 LevelStem stem,
-                boolean isClientSide,
-                long seed,
                 List<CustomSpawner> spawners,
                 boolean shouldTick) {
-            super(server, executor, access, data, dimension, stem, isClientSide, seed,
-                    spawners, shouldTick);
+            super(server, executor, access, data, dimension, stem, spawners, shouldTick);
         }
 
         @Override
