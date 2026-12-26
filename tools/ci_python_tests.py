@@ -23,11 +23,17 @@ RUNNABLE = {
     "test_fetch_jvm_libs.py": (
         "prueba reintentos y backoff del descargador con un servidor HTTP local; no usa red externa"
     ),
+    "test_loot_tables.py": (
+        "prueba la normalización de loot tables legacy y el rechazo de condiciones/funciones no soportadas; no usa Minecraft"
+    ),
 }
 
 SKIPPED = {
     "test_access_widener.py": (
         "compila y ejecuta el adaptador de access wideners contra clases locales de Minecraft 26.3"
+    ),
+    "test_block_variants.py": (
+        "compila y ejecuta el fixture de variantes contra clases locales de Minecraft 26.3"
     ),
     "test_content_generation.py": (
         "compila el mod de contenido contra clases locales de Minecraft 26.3 y Fabric API real"

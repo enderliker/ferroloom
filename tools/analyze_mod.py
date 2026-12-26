@@ -25,6 +25,9 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from fabric_json import loads_fabric_json
+from loot_tables import LootTableError, loot_table_target_path, normalize_copied_loot_tables
+
 HORIZON_ID = re.compile(r"^[a-z0-9_]{1,64}$")
 TARGET_VERSIONS = {
     "minecraft": "26.3",
@@ -103,6 +106,7 @@ class ClassInfo:
     name: str
     super_name: str | None
     interfaces: list[str]
+    methods: list[tuple[str, str, int]] = field(default_factory=list)
     class_refs: set[str] = field(default_factory=set)
     field_refs: set[tuple[str, str, str]] = field(default_factory=set)
     method_refs: set[tuple[str, str, str]] = field(default_factory=set)
@@ -135,15 +139,23 @@ class Analysis:
             self.supported.append(message)
 
 
+def _need(data: bytes, pos: int, size: int) -> None:
+    if pos < 0 or pos + size > len(data):
+        raise AnalysisError("class file truncated")
+
+
 def _u1(data: bytes, pos: int) -> tuple[int, int]:
+    _need(data, pos, 1)
     return data[pos], pos + 1
 
 
 def _u2(data: bytes, pos: int) -> tuple[int, int]:
+    _need(data, pos, 2)
     return struct.unpack_from(">H", data, pos)[0], pos + 2
 
 
 def _u4(data: bytes, pos: int) -> tuple[int, int]:
+    _need(data, pos, 4)
     return struct.unpack_from(">I", data, pos)[0], pos + 4
 
 
@@ -177,6 +189,7 @@ def parse_class(data: bytes) -> ClassInfo:
         tag, pos = _u1(data, pos)
         if tag == 1:  # Utf8
             length, pos = _u2(data, pos)
+            _need(data, pos, length)
             cp[index] = _decode_modified_utf8(data[pos : pos + length])
             pos += length
         elif tag in (3, 4):  # Integer, Float
@@ -226,10 +239,39 @@ def parse_class(data: bytes) -> ClassInfo:
         if iface:
             interfaces.append(iface)
 
+    def skip_attributes(pos: int) -> int:
+        attributes_count, pos = _u2(data, pos)
+        for _ in range(attributes_count):
+            _, pos = _u2(data, pos)
+            length, pos = _u4(data, pos)
+            _need(data, pos, length)
+            pos += length
+        return pos
+
+    # Fields precede methods in a class file. Their declarations are not needed
+    # by the analyzer; skip them to reach the method table.
+    fields_count, pos = _u2(data, pos)
+    for _ in range(fields_count):
+        _, pos = _u2(data, pos)
+        _, pos = _u2(data, pos)
+        _, pos = _u2(data, pos)
+        pos = skip_attributes(pos)
+    methods_count, pos = _u2(data, pos)
+    methods: list[tuple[str, str, int]] = []
+    for _ in range(methods_count):
+        access_flags, pos = _u2(data, pos)
+        method_name_idx, pos = _u2(data, pos)
+        method_desc_idx, pos = _u2(data, pos)
+        methods.append(
+            (utf(method_name_idx) or "", utf(method_desc_idx) or "", access_flags)
+        )
+        pos = skip_attributes(pos)
+
     info = ClassInfo(
         name=class_name(this_idx) or "?",
         super_name=_normalize_class_name(class_name(super_idx)),
         interfaces=[_normalize_class_name(iface) or iface for iface in interfaces],
+        methods=methods,
     )
     class_refs: set[str] = set()
     field_refs: set[tuple[str, str, str]] = set()
@@ -401,6 +443,63 @@ def _entrypoint_values(value: object) -> list[tuple[str, str | None]]:
     return result
 
 
+VARIANT_BLOCK_TEMPLATES = {
+    "net/minecraft/world/level/block/DoorBlock",
+    "net/minecraft/world/level/block/FenceBlock",
+    "net/minecraft/world/level/block/FenceGateBlock",
+    "net/minecraft/world/level/block/StairBlock",
+    "net/minecraft/world/level/block/SlabBlock",
+    "net/minecraft/world/level/block/WallBlock",
+}
+
+VARIANT_BLOCK_TEMPLATE_NAMES = {
+    "net/minecraft/world/level/block/DoorBlock": "puerta",
+    "net/minecraft/world/level/block/FenceBlock": "valla",
+    "net/minecraft/world/level/block/FenceGateBlock": "puerta de valla",
+    "net/minecraft/world/level/block/StairBlock": "escalera",
+    "net/minecraft/world/level/block/SlabBlock": "losa",
+    "net/minecraft/world/level/block/WallBlock": "muro",
+}
+
+BLOCK_API_CLASSES = {
+    "net/minecraft/world/level/block/Block",
+    "net/minecraft/world/level/block/BlockBehaviour",
+    "net/minecraft/world/level/block/BlockBehaviour$Properties",
+    "net/minecraft/world/level/block/Blocks",
+    "net/minecraft/world/level/block/CrossCollisionBlock",
+    "net/minecraft/world/level/block/HorizontalDirectionalBlock",
+    "net/minecraft/world/level/block/Mirror",
+    "net/minecraft/world/level/block/RenderShape",
+    "net/minecraft/world/level/block/Rotation",
+    "net/minecraft/world/level/block/SoundType",
+}
+
+
+def _declared_non_init_methods(info: ClassInfo) -> list[str]:
+    return [
+        f"{name}{descriptor}"
+        for name, descriptor, _access in info.methods
+        if name not in {"<init>", "<clinit>"}
+    ]
+
+
+def _item_override_allowed(name: str, descriptor: str) -> bool:
+    return (
+        name == "use"
+        and descriptor.startswith(
+            "(Lnet/minecraft/world/level/Level;"
+            "Lnet/minecraft/world/entity/player/Player;"
+            "Lnet/minecraft/world/InteractionHand;)"
+        )
+    )
+
+
+def _item_helper_method(access: int) -> bool:
+    # Private/static/compiler-generated helpers and lambda bodies do not
+    # override a Minecraft Item hook; only real hook overrides are rejected.
+    return bool(access & 0x0002 or access & 0x0008 or access & 0x1000 or access & 0x0040)
+
+
 def _classify_block_ref(name: str) -> tuple[str, str] | None:
     prefix = "net/minecraft/world/level/block/"
     if not name.startswith(prefix):
@@ -413,17 +512,18 @@ def _classify_block_ref(name: str) -> tuple[str, str] | None:
         "SoundType",
     }:
         return None
-    if rest.startswith("state/property/") or rest == "state/BlockStateProperties":
-        return ("blocker", f"propiedades/estados de bloque no representables ({name})")
     if rest == "EntityBlock" or rest.startswith("entity/"):
         return ("blocker", f"block entities no representables ({name})")
     if rest == "Blocks":
         return None
     if rest.startswith("state/"):
-        if rest in {"state/BlockState", "state/BlockBehaviour", "state/BlockBehaviour$Properties"}:
-            return None
-        return ("partial", f"API de estados/propiedades de bloque no verificada ({name})")
-    return ("blocker", f"clase de bloque no simple ({name}); solo se soporta net.minecraft.world.level.block.Block")
+        # Vanilla state, property and BlockSetType/WoodType classes are API used
+        # by the supported vanilla block templates. Custom block classes are
+        # checked separately against the allowed exact templates.
+        return None
+    if name in VARIANT_BLOCK_TEMPLATES or name in BLOCK_API_CLASSES:
+        return None
+    return ("blocker", f"clase de bloque no simple ({name}); solo se soportan las plantillas vanilla de variantes")
 
 
 def _classify_registry_key(name: str) -> tuple[str, str] | None:
@@ -456,19 +556,32 @@ def classify_external_class(name: str) -> tuple[str, str] | None:
         if name.startswith("net/minecraft/world/level/block/entity/"):
             return ("blocker", f"block entities no representables ({name})")
         if name.startswith("net/minecraft/world/level/material/"):
-            if name in {"net/minecraft/world/level/material/MapColor"}:
+            if name in {
+                "net/minecraft/world/level/material/MapColor",
+                "net/minecraft/world/level/material/PushReaction",
+            }:
                 return None
             return ("blocker", f"fluidos/materiales no representables ({name})")
         if name.startswith("net/minecraft/world/entity/"):
             if name in {
+                "net/minecraft/world/entity/Entity",
+                "net/minecraft/world/entity/LivingEntity",
+                "net/minecraft/world/entity/InsideBlockEffectApplier",
                 "net/minecraft/world/entity/player/Player",
                 "net/minecraft/world/entity/player/Inventory",
+                "net/minecraft/world/entity/player/Abilities",
             }:
                 return None
             return ("blocker", f"entidades no representables ({name})")
         if name.startswith("net/minecraft/world/item/recipe/") or name.startswith(
             "net/minecraft/world/item/crafting/"
         ):
+            if name in {
+                "net/minecraft/world/item/crafting/RecipeType",
+                "net/minecraft/world/item/crafting/Ingredient",
+                "net/minecraft/world/item/recipe/RecipeType",
+            }:
+                return None
             return ("blocker", f"recetas/tipos de receta con lógica Java no representables ({name})")
         if name.startswith("net/minecraft/world/item/component/"):
             return ("partial", f"componentes de ítem no conservados ({name})")
@@ -708,8 +821,8 @@ def analyze_jar(path: Path) -> Analysis:
             return analysis
         try:
             metadata_raw = jar.read("fabric.mod.json")
-            metadata = json.loads(metadata_raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            metadata = loads_fabric_json(metadata_raw)
+        except (UnicodeDecodeError, ValueError) as exc:
             analysis.block(f"fabric.mod.json inválido: {exc}")
             analysis.verdict = "no compatible"
             return analysis
@@ -907,10 +1020,17 @@ def analyze_jar(path: Path) -> Analysis:
             if len(parts) < 3 or parts[0] not in ("assets", "data"):
                 continue
             root, namespace, rest = parts
-            if root in ("assets", "data") and namespace != "minecraft":
-                own_namespaces.add(namespace)
             copied_entry = False
-            if namespace != "minecraft":
+            if namespace == "c":
+                if root == "data" and rest.startswith("tags/"):
+                    copied_entry = True
+                else:
+                    analysis.block(
+                        f"recurso {entry} usa el namespace reservado c; Horizon solo permite "
+                        "tags de convención en data/c/tags/"
+                    )
+            elif namespace != "minecraft":
+                own_namespaces.add(namespace)
                 copied_entry = True
             elif root == "data" and rest.startswith("tags/"):
                 copied_entry = True
@@ -934,6 +1054,9 @@ def analyze_jar(path: Path) -> Analysis:
         own_data = [n for n in copied if n.startswith("data/") and not n.startswith("data/minecraft/")]
         copied_recipes: list[str] = []
         copied_tags: list[str] = []
+        copied_loot_tables: list[str] = []
+        translated_loot_tables: list[str] = []
+        loot_sources: list[str] = []
         worldgen_files: list[str] = []
         function_files: list[str] = []
         resource_problems: list[str] = []
@@ -949,7 +1072,9 @@ def analyze_jar(path: Path) -> Analysis:
                     worldgen_files.append(entry)
                 elif kind in ("function", "functions"):
                     function_files.append(entry)
-                if kind in ("recipe", "recipes", "loot_table", "loot_tables", "tags", "advancement", "advancements"):
+                if kind in ("loot_table", "loot_tables"):
+                    loot_sources.append(entry)
+                if kind in ("recipe", "recipes", "tags", "advancement", "advancements"):
                     if entry.endswith(".json"):
                         try:
                             parsed = json.loads(jar.read(entry).decode("utf-8"))
@@ -965,11 +1090,46 @@ def analyze_jar(path: Path) -> Analysis:
                                     f"receta {entry} usa tipo de receta no vanilla {recipe_type!r}; "
                                     "no representable sin código Java"
                                 )
+        loot_resource_names = [
+            entry
+            for entry in copied
+            if len(entry.split("/")) >= 4
+            and entry.split("/")[0] == "data"
+            and entry.split("/")[2]
+            in ("loot_table", "loot_tables", "item_modifier", "item_modifiers")
+            and entry.endswith(".json")
+        ]
+        if loot_resource_names:
+            loot_files = {entry: jar.read(entry) for entry in loot_resource_names}
+            try:
+                loot_changes = normalize_copied_loot_tables(
+                    loot_files, mod_id=mod_id if isinstance(mod_id, str) else "mod"
+                )
+            except LootTableError as exc:
+                analysis.block(f"loot table incompatible con Horizon: {exc}")
+            else:
+                copied_loot_tables = loot_sources
+                translated_loot_tables = [
+                    entry
+                    for entry in loot_sources
+                    if any(
+                        change.startswith(entry)
+                        or change.startswith(loot_table_target_path(entry) or entry)
+                        for change in loot_changes
+                    )
+                ]
 
         if copied_recipes:
             analysis.support(f"{len(copied_recipes)} receta(s) de data pack en namespaces copiados")
         if copied_tags:
             analysis.support(f"{len(copied_tags)} tag(s) en namespaces copiados")
+        if copied_loot_tables:
+            analysis.support(f"{len(copied_loot_tables)} loot table(s) compatibles con Horizon")
+        if translated_loot_tables:
+            analysis.support(
+                f"{len(translated_loot_tables)} loot table(s) con condiciones/funciones "
+                "legacy traducidas a la forma que evalúa Horizon"
+            )
         item_assets = [
             n
             for n in own_assets
@@ -1047,34 +1207,89 @@ def analyze_jar(path: Path) -> Analysis:
 
         for info in classes.values():
             chain = external_super_chain(info.name)
-            if any(parent == "net/minecraft/world/level/block/Block" for parent in chain):
+            vanilla_block_parents = [
+                parent
+                for parent in chain
+                if parent.startswith("net/minecraft/world/level/block/")
+                and not parent.startswith("net/minecraft/world/level/block/state/")
+            ]
+            if vanilla_block_parents:
+                nearest = vanilla_block_parents[0]
+                methods = _declared_non_init_methods(info)
+                if nearest == "net/minecraft/world/level/block/Block":
+                    analysis.block(
+                        f"clase de bloque propia {info.name} extiende Block; solo se soporta "
+                        "net.minecraft.world.level.block.Block directo sin subclase"
+                    )
+                elif nearest in VARIANT_BLOCK_TEMPLATES:
+                    kind = VARIANT_BLOCK_TEMPLATE_NAMES[nearest]
+                    if methods:
+                        analysis.block(
+                            f"clase de bloque propia {info.name} extiende {nearest} y "
+                            f"sobrescribe métodos no representables: {', '.join(sorted(set(methods)))}"
+                        )
+                    if info.interfaces:
+                        analysis.block(
+                            f"clase de bloque propia {info.name} declara interfaces propias: "
+                            f"{', '.join(sorted(set(info.interfaces)))}"
+                        )
+                    if not methods and not info.interfaces:
+                        analysis.support(
+                            f"subclase sin comportamiento propio de plantilla {kind} ({info.name})"
+                        )
+                elif not nearest.startswith("net/minecraft/world/level/block/entity/"):
+                    analysis.block(
+                        f"clase de bloque no simple {info.name} extiende {nearest}; "
+                        "plantilla no soportada"
+                    )
+            if any(
+                parent.startswith("net/minecraft/world/level/block/entity/")
+                or parent.startswith("net/minecraft/world/entity/")
+                or parent.startswith("net/minecraft/world/inventory/")
+                for parent in chain
+            ):
                 analysis.block(
-                    f"clase de bloque propia {info.name} extiende Block; solo se soporta "
-                    "net.minecraft.world.level.block.Block directo sin subclase"
+                    f"clase propia {info.name} extiende una clase de entidad/block entity/menú; "
+                    "no representable"
                 )
-            for parent in chain:
-                if parent.startswith("net/minecraft/world/level/block/") and parent not in {
-                    "net/minecraft/world/level/block/Block",
-                    "net/minecraft/world/level/block/BlockBehaviour",
-                    "net/minecraft/world/level/block/BlockBehaviour$Properties",
-                    "net/minecraft/world/level/block/SoundType",
-                }:
-                    analysis.block(
-                        f"clase de bloque no simple {info.name} extiende {parent}; no representable"
-                    )
-                if parent.startswith("net/minecraft/world/item/") and parent.endswith("Item"):
-                    analysis.caveat(
-                        f"clase de ítem propia {info.name} extiende {parent}; el comportamiento "
-                        "Java no se puede verificar estáticamente"
-                    )
-                if parent.startswith("net/minecraft/world/level/block/entity/") or parent.startswith(
-                    "net/minecraft/world/entity/"
-                ) or parent.startswith("net/minecraft/world/inventory/"):
-                    analysis.block(
-                        f"clase propia {info.name} extiende {parent}; no representable en 0.1"
-                    )
             if "net/minecraft/world/level/block/EntityBlock" in info.interfaces:
                 analysis.block(f"clase {info.name} implementa EntityBlock (block entity no representable)")
+
+            vanilla_item_parents = [
+                parent
+                for parent in chain
+                if parent.startswith("net/minecraft/world/item/")
+                and (parent == "net/minecraft/world/item/Item" or parent.endswith("Item"))
+            ]
+            if vanilla_item_parents:
+                nearest_item = vanilla_item_parents[0]
+                methods = _declared_non_init_methods(info)
+                if nearest_item == "net/minecraft/world/item/BlockItem":
+                    bad = [method for method in methods]
+                else:
+                    bad = []
+                    for name, descriptor, access in info.methods:
+                        if name in {"<init>", "<clinit>"}:
+                            continue
+                        if _item_override_allowed(name, descriptor):
+                            continue
+                        if _item_helper_method(access):
+                            continue
+                        bad.append(f"{name}{descriptor}")
+                if bad:
+                    analysis.block(
+                        f"clase de ítem propia {info.name} extiende {nearest_item} y "
+                        f"sobrescribe métodos no representables: {', '.join(sorted(set(bad)))}"
+                    )
+                if info.interfaces:
+                    analysis.block(
+                        f"clase de ítem propia {info.name} declara interfaces propias: "
+                        f"{', '.join(sorted(set(info.interfaces)))}"
+                    )
+                if not bad and not info.interfaces:
+                    analysis.support(
+                        f"subclase sin comportamiento propio de ítem/BlockItem ({info.name})"
+                    )
 
         # Registry fields and API references.
         allowed_fields_owner = {
@@ -1242,6 +1457,10 @@ def analyze_jar(path: Path) -> Analysis:
             analysis.support("pestaña creativa mediante CreativeModeTabEvents (se genera una pestaña propia)")
         if any(ref == "dev/ferroloom/api/FerroLoomCommands" for ref in class_refs_all):
             analysis.support("comandos mediante la API FerroLoomCommands")
+        variant_refs = sorted(ref for ref in class_refs_all if ref in VARIANT_BLOCK_TEMPLATES)
+        if variant_refs:
+            kinds = ", ".join(VARIANT_BLOCK_TEMPLATE_NAMES[ref] for ref in variant_refs)
+            analysis.support(f"plantillas de bloque variante de Horizon ({kinds})")
         if any(ref == "net/minecraft/world/item/Item" for ref in class_refs_all) or any(
             ref == "net/minecraft/world/level/block/Block" for ref in class_refs_all
         ):

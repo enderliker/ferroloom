@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "ferroloom_variants",
+  "version": "1.0.0",
+  "name": "FerroLoom Variants Fixture",
+  "description": "Vanilla door, fence, fence gate, stairs, slab and wall templates.",
+  "environment": "client",
+  "entrypoints": {
+    "main": ["dev.ferroloom.fixture.variants.BlockVariantsMod"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "*",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

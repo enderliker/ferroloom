@@ -440,6 +440,9 @@ final class Bridge {
                     if (!entry.isDirectory()
                             && (name.startsWith("assets/") || name.startsWith("data/"))) {
                         String[] parts = name.split("/", 3);
+                        // "c" stays visible so content/unsupported registries and
+                        // convention tags are validated; the content generator keeps
+                        // it out of the manifest's claimed namespaces.
                         if (parts.length == 3 && !parts[1].isEmpty()
                                 && !"minecraft".equals(parts[1])) {
                             namespaces.add(parts[1]);

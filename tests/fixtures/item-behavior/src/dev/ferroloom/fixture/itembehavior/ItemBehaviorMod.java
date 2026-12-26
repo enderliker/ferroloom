@@ -65,10 +65,15 @@ public final class ItemBehaviorMod implements ModInitializer {
                     Blocks.GOLD_BLOCK.defaultBlockState(),
                     3);
             player.getCooldowns().addCooldown(new ItemStack(this), 40);
-            player.sendSystemMessage(Component.literal(
-                    "Ruby wand (" + handName + ") used by "
-                            + player.getScoreboardName() + " " + player.getUUID()));
+            java.util.function.Supplier<String> message =
+                    () -> formatMessage(handName, player);
+            player.sendSystemMessage(Component.literal(message.get()));
             return InteractionResult.SUCCESS;
+        }
+
+        private String formatMessage(String handName, Player player) {
+            return "Ruby wand (" + handName + ") used by "
+                    + player.getScoreboardName() + " " + player.getUUID();
         }
     }
 

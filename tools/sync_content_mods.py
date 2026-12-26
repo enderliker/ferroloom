@@ -31,9 +31,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from build_real_api_mod import GAME_CLASSPATH_FILE
+from fabric_json import loads_fabric_json
 from generate_content_mod import generate_content_mod, prepare_generator
 
 STATE_SCHEMA = 1
+# Bump whenever generation compatibility/normalization rules change: intact
+# .hmod files from older rules must be regenerated before they are trusted.
+# v2: legacy block_state_property conditions are emitted as 26.3 match_block.
+GENERATION_VERSION = 2
 DEFAULT_OUT = sys.stdout
 
 
@@ -58,8 +63,8 @@ def read_mod_metadata(jar_path: Path) -> dict:
     try:
         with zipfile.ZipFile(jar_path) as archive:
             raw = archive.read("fabric.mod.json")
-        metadata = json.loads(raw.decode("utf-8"))
-    except (OSError, KeyError, zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        metadata = loads_fabric_json(raw)
+    except (OSError, KeyError, zipfile.BadZipFile, UnicodeDecodeError, ValueError) as exc:
         raise RuntimeError(f"cannot read fabric.mod.json: {exc}") from exc
     if not isinstance(metadata, dict):
         raise RuntimeError("fabric.mod.json is not a JSON object")
@@ -213,11 +218,17 @@ def sync_content_mods(
         jar_sha = sha256_file(jar_path)
         existing = mods_state.get(mod_id)
         target = horizon_mods_dir / f"{mod_id}.hmod"
+        stale_generation = bool(
+            existing
+            and existing.get("kind") == "generated"
+            and existing.get("generator_version") != GENERATION_VERSION
+        )
 
         if (
             existing
             and existing.get("jar_sha256") == jar_sha
             and existing.get("version") == version
+            and not stale_generation
         ):
             if existing.get("kind") == "skipped":
                 if existing.get("jar") != jar_name:
@@ -287,6 +298,14 @@ def sync_content_mods(
             message = f"{jar_name} ({mod_id} {version}): generation failed: {exc}"
             print(f"[ferroloom] ERROR: {message}", file=sys.stderr)
             report.failed.append((mod_id, message))
+            if stale_generation:
+                # The existing artifact was generated under older rules and was
+                # not validated by the current compatibility checks; keep it on
+                # disk for inspection/rollback, but never leave it enabled.
+                enabled_text, changed = update_enabled_text(
+                    enabled_text, mod_id, None
+                )
+                enabled_changed |= changed
             # Keep any previous working .hmod/state/enable line untouched.
             continue
 
@@ -295,6 +314,7 @@ def sync_content_mods(
             "jar_sha256": jar_sha,
             "version": version,
             "kind": "generated",
+            "generator_version": GENERATION_VERSION,
             "hmod": target.name,
             "hmod_sha256": new_sha,
         }
@@ -307,6 +327,10 @@ def sync_content_mods(
     # Remove content for jars that disappeared (or whose filename now belongs to another id).
     for mod_id in list(mods_state):
         entry = mods_state[mod_id]
+        if mod_id in seen_ids:
+            # A present jar with this id failed generation/replacement; never
+            # mistake that for a removed mod and delete its fallback package.
+            continue
         jar_name = entry.get("jar")
         owner = parsed_by_file.get(jar_name, "missing") if isinstance(jar_name, str) else "missing"
         if jar_name in present_files and owner == mod_id:

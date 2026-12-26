@@ -4140,3 +4140,541 @@ Revisados y verificados contra el código y el jar local de Minecraft 26.3:
 Verificado con `python3 tools/test_mod_analysis.py` y
 `python3 tools/test_command_context.py` (clases locales de Minecraft 26.3), incluida
 la ejecución de la prueba concurrente.
+
+## 30. Investigación previa a 0.2: Macaw's Doors y Macaw's Fences and Walls (rama `feat/block-variants`)
+
+Fecha: 2026-12-25. Sin cambios de código todavía. Se actualizó `master` (`f690f8e`) y se
+creó `feat/block-variants`. No se cambió el pin de Horizon (`c666da0`) ni se tocó
+`v0.1.0`, mundos o instancias reales. No se copió ni versionó ningún jar, clase o asset
+de Minecraft o de terceros: los jars se descargaron solo a una carpeta temporal fuera
+del repo (`/tmp/opencode/ferroloom-research/jars/`) y se inspeccionaron estáticamente
+con `zip`, `javap` y `tools/analyze_mod.py` (sin ejecutar ningún mod de Macaw). Para
+BetterEnd/BetterNether se ejecutó además Fabric Loader 0.20.1 en el bridge (sin
+classpath de juego) solo para comprobar la aceptación de metadatos; la resolución de
+dependencias falló antes de invocar ningún entrypoint.
+
+Jars revisados (ninguno está en el repo):
+
+| Jar | Versión | Tamaño | SHA-256 | Origen |
+|---|---|---|---|---|
+| `mcw-doors-1.1.5-mc26.3fabric.jar` | 1.1.5 | ~1,5 MB | `b3c64f8edf800171dbc69004dc395c90eb3bf2ebef15ebbea1cb7852c2ddadfb` | https://cdn.modrinth.com/data/kNxa8z3e/versions/xfU8SZ7D/mcw-doors-1.1.5-mc26.3fabric.jar |
+| `mcw-fences-1.2.1-mc26.3fabric.jar` | 1.2.1 | ~653 KB | `a27fb14e30b8c5ce3fc224a010dc8dabbac4804bfc888ad5ca32682a8d371dcb` | https://cdn.modrinth.com/data/GmwLse2I/versions/IYu8DBo9/mcw-fences-1.2.1-mc26.3fabric.jar |
+| `better-end-26.303.0-fabric.jar` | 26.303.0 | ~91 MB | `aea1bebff5b8825d8d3faf41ddc2e75d8b407451a1a4e0e07c9ab1e42368dc83` | https://cdn.modrinth.com/data/gc8OEnCC/versions/bJL5FcNQ/better-end-26.303.0-fabric.jar |
+| `better-nether-26.303.0-fabric.jar` | 26.303.0 | ~24 MB | `b34739c4e60d2d951176115d89c6c7fa7db864778cd451513292138c92cf978c` | https://cdn.modrinth.com/data/MpzVLzy5/versions/N7oYJ270/better-nether-26.303.0-fabric.jar |
+
+### 30.1 Macaw's Doors 1.1.5 (26.3): bloques, ítems, registros y recursos
+
+`fabric.mod.json`: `id=mcwdoors`, `depends`: `fabricloader>=0.19.3`, `minecraft~26.3`,
+`java>=25`, `fabric-api:*`; entrypoints `main` (`net.kikoz.mcwdoors.MacawsDoors`) y
+`client` (`ClientEventBusSubscriber.onInitializeClient` vacío, no ejecutado por el
+bridge). No declara Mixin ni access widener. `onInitialize()` llama a
+`BlockInit.registerModBlocks()`, `ItemInit.registerModItems()` y
+`SoundsInit.registerSounds()`; la inicialización estática de `BlockInit`, `ItemInit` y
+`SoundsInit` es la que registra realmente todo.
+
+- **300 bloques** registrados en `BuiltInRegistries.BLOCK`:
+  - **240 `net.minecraft.world.level.block.DoorBlock`** directos (235 con
+    `BlockItem` normal y 5 metal con `MetalToolTip`): `oak_barn_door`, `metal_door`,
+    etc. Usan `BlockSetType` de vanilla (`OAK`..`CHERRY`, `PALE_OAK`, `POPLAR`,
+    `CRIMSON`, `WARPED`, `BAMBOO`, `IRON`) y propiedades `strength`, `sound`,
+    `mapColor`, `noOcclusion` y en los metal `requiresCorrectToolForDrops`. Son
+    equivalentes a las plantillas vanilla de puerta (`minecraft:oak_door`,
+    `iron_door`, etc.) y conservan el estado `facing/half/hinge/open/powered`.
+  - **28 `net.kikoz.mcwdoors.objects.JapaneseDoors extends DoorBlock`** (27 con
+    `BlockItem` normal y `jail_door` con `MetalToolTip`): mismos 5 estados que
+    `DoorBlock`. Sobrescriben `getShape`/`getCollisionShape` (forma estrecha propia de
+    2 px), y `neighborChanged`/`setOpen`/`useWithoutItem` para reproducir el sonido
+    propio `mcwdoors:shoji` (`SoundsInit.SHOJI`) y aplicar la regla de `IRON` (no se
+    abre con la mano). Conservan la apertura con redstone, colocación y pareja
+    inferior/superior de `DoorBlock`.
+  - **26 `net.kikoz.mcwdoors.objects.StableDoor extends JapaneseDoors`**: mismos
+    estados y sonido `shoji` heredado; sobrescriben solo `getShape`/`getCollisionShape`
+    con cuatro formas propias según `facing`. El estado abierto vacía la colisión.
+  - **6 `net.kikoz.mcwdoors.objects.GarageDoor extends Block`**:
+    `garage_white_door`, `garage_silver_door`, `garage_gray_door`,
+    `garage_black_door`, `wooden_portcullis`, `iron_portcullis`. Estados propios
+    `part=top|middle`, `facing`, `open`, `powered`; `toggleDoor` recorre y abre/cierra
+    verticalmente todos los bloques contiguos y propaga a los vecinos horizontales,
+    `neighborChanged` responde a redstone en el bloque o el de abajo,
+    `playerWillDestroy` solo suelta ítem desde `part=top`, y `getShape`/colisión
+    dependen de `facing`. No es una puerta vanilla de dos bloques ni una puerta de
+    valla: su comportamiento de persiana multibloque no cabe en las plantillas
+    vanilla actuales.
+- **313 ítems**: los 300 `BlockItem` de los bloques más **13 `net.kikoz.mcwdoors.util.ToolTip extends Item`**
+  (`print_oak`... `print_chevron`, ingredientes de crafting). Clases de `BlockItem`
+  propias: `MetalToolTip extends BlockItem` (6 bloques: 5 metal `DoorBlock` +
+  `jail_door`) y `GarageToolTip extends BlockItem` (6 `GarageDoor`), que sobrescriben
+  `getDisplayName`/`appendHoverText` con textos de descripción (`mcwdoors.metaldoor.desc`,
+  `mcwdoors.garage.desc`). `ToolTip` sobrescribe `getDisplayName`/`appendHoverText`
+  (`mcwdoors.crafting.desc`) y `getBurnTime(ItemStack, RecipeType<?>)` devolviendo
+  **120 ticks** (combustible). El `lang` usa claves `item.mcwdoors.*` (no
+  `block.mcwdoors.*`), así que el `BlockItem` debe declararse con
+  `use_block_description_prefix: false` (el puente ya observa `getDescriptionId`).
+- **Recursos**: 313 recetas, todas `minecraft:crafting_shaped` de data pack; 301
+  blockstates (hay un `cherry_waffle_door.json` huérfano sin bloque registrado, con su
+  definición de ítem/modelo/textura y una entrada de receta inexistente en
+  `advancement/recipes/cherry.json`), 1374 modelos de bloque, 860 texturas, 296 loot
+  tables, 17 idiomas, 34 tags en `data/minecraft/tags` (incluye `doors`,
+  `wooden_doors`, `walls`, `mineable/axe`, `mineable/pickaxe`).
+- **Registros**: `BuiltInRegistries.BLOCK`, `ITEM`, `CREATIVE_MODE_TAB` (pestaña propia
+  `mcwdoors:mcwdoors`, título `itemGroup.mcwdoors` = "Macaw's Doors") y
+  `SOUND_EVENT` (`mcwdoors:garage` y `mcwdoors:shoji` en `SoundsInit`). Los sonidos
+  propios están completos como datos: `assets/mcwdoors/sounds.json` y dos `.ogg`.
+- **Veredicto actual del analizador**: `no compatible` (exit 2):
+  9 bloqueos y 31 motivos parciales. Bloqueos:
+  - reales para 0.1/0.2 contenido puro: `GarageDoor`, `JapaneseDoors`, `StableDoor`
+    (clases de bloque propias) y `BuiltInRegistries.SOUND_EVENT` (registro no
+    representable por el modelo actual de content `.hmod`);
+  - falsos positivos del analizador: `net/minecraft/world/entity/Entity` (solo aparece
+    como parámetro de métodos; el mod no registra entidades), `RecipeType` (solo en la
+    firma de `ToolTip.getBurnTime`; **ninguna** receta usa tipo no vanilla), y las
+    referencias a `DoorBlock`/`HorizontalDirectionalBlock`/`Rotation` (clases vanilla
+    de plantilla/API que el analizador bloquea porque solo admite `Block` en 0.1).
+
+### 30.2 Macaw's Fences and Walls 1.2.1 (26.3): bloques, ítems, registros y recursos
+
+`fabric.mod.json`: `id=mcwfences`, mismas dependencias (`fabricloader>=0.19.3`,
+`minecraft~26.3`, `java>=25`, `fabric-api:*`), entrypoints `main`
+(`net.kikoz.mcwfences.MacawsFences`) y `client` vacío. Sin Mixin ni access widener.
+`onInitialize()` inicializa la clase `BlockInit`, que registra todo en su bloque
+estático.
+
+- **198 bloques** registrados en `BuiltInRegistries.BLOCK`:
+  - **82 `net.minecraft.world.level.block.FenceBlock`**: `*_picket_fence`,
+    `*_stockade_fence`, `*_horse_fence`, `bamboo_fence`, y además los
+    `modern_*_wall`, `railing_*_wall` y `*_pillar_wall` (42 bloques con sonido
+    `STONE`, 33 `WOOD`, 3 `CHERRY_WOOD`, 3 `BAMBOO_WOOD`, 1 `SCAFFOLDING`). Aunque se
+    llamen `*_wall`, **son `FenceBlock`**, no `WallBlock`; su plantilla correcta es
+    una valla vanilla (p. ej. `minecraft:oak_fence`/`nether_brick_fence`), no un muro.
+  - **41 `net.minecraft.world.level.block.FenceGateBlock`**: `*_highley_gate`,
+    `*_pyramid_gate`, `*_railing_gate`; 15 usan `WoodType.OAK` con sonido `STONE`
+    (railing gates) y 26 usan el `WoodType` de su madera (incluidas `PALE_OAK` y
+    `POPLAR`). Los 15 railing gates de piedra (y los 5 `DoubleGate` de metal) llaman
+    `forceSolidOn()`, propiedad que el generador actual no conserva (motivo `parcial`
+    real). Sus blockstates solo listan `facing`/`open`, mientras la plantilla 26.3
+    `FenceGateBlock` tiene además `powered`/`in_wall`; en Horizon el `bind` por
+    subconjunto cubre los 32 estados (los modelos ignoran `powered`/`in_wall`), sin
+    bloqueo de carga, pero conviene verificarlo en ejecución cuando se implemente.
+  - **28 `net.kikoz.mcwfences.objects.FenceHitbox extends FenceBlock`**: 14 setos
+    (`*_hedge`, incluidos los de `pale_oak` y `poplar`) y 14 `*_grass_topped_wall`.
+    Mismos estados que `FenceBlock` (`north/east/south/west/waterlogged`);
+    solo sobrescriben `getShape` con cajas propias (POST + SIDE_0/90/180/270). Se
+    pueden representar con plantilla de valla + `shapes`/`collision_shapes`
+    declarativos si el generador extrae las cajas.
+  - **14 `net.kikoz.mcwfences.objects.WiredFence extends FenceBlock`** y
+    **1 `StoneWiredFence extends FenceBlock`** (`iron_cheval_de_frise`): mismos estados
+    que `FenceBlock`; solo sobrescriben `entityInside` para hacer daño de cactus
+    (`Entity.hurt(damageSources().cactus(), 1.0f)` en `WiredFence`, `4.0f` en
+    `StoneWiredFence`). La plantilla de valla conservaría la conexión, no el daño al
+    entrar.
+  - **5 `net.kikoz.mcwfences.objects.MetalFence extends Block`** y **9
+    `MetalFenceMiddle extends Block`**: estados propios `north/east/south/west` +
+    `part` (`TOP/BOTTOM` o `TOP/MIDDLE/BOTTOM`), colocación/actualización de
+    `part` según bloques encima/debajo, formas y colisiones propias, `placeAt`,
+    `getRenderShape` y `canConnect` propio que conecta con `FenceBlock`,
+    `FenceGateBlock`, `WallBlock`, `FenceHitbox`, `DoubleGate` y la misma valla. No
+    caben en una plantilla vanilla de valla sin perder el estado `part` y su lógica.
+  - **18 `net.kikoz.mcwfences.objects.DoubleGate extends Block`**: `*_curved_gate` y
+    `*_metal_fence_gate`; estados propios `fencepart=bottom|top`, `facing`,
+    `hinge=left|right`, `open`. Colocación con bisagra según el clic, emparejamiento
+    vertical (`updateShape`/`setPlacedBy`), apertura de ambas mitades y propagación a
+    vecinos, `mirror`/`rotate`, reacción a pistón `POPPED`, colisión de 1,5 bloques.
+    No es una `FenceGateBlock` vanilla (que es de un solo bloque y no tiene
+    `fencepart`/`hinge`).
+- **198 ítems**: todos `BlockItem` de los 198 bloques; 32 usan
+  `StackableTooltip extends BlockItem` (5 `MetalFence` + 9 `MetalFenceMiddle` + 18
+  `DoubleGate`), que sobrescriben `getDisplayName`/`appendHoverText` con
+  `mcwfences.stackable.desc`. El `lang` usa `item.mcwfences.*`, por lo que también
+  necesitan `use_block_description_prefix: false`.
+- **Recursos**: 240 recetas (184 `minecraft:crafting_shaped` y 56
+  `minecraft:stonecutting`, todas vanilla), 198 blockstates, 730 modelos de bloque, 59
+  texturas, 200 loot tables, 14 idiomas, tags `minecraft` (`fences`, `wooden_fences`,
+  `walls`, `fence_gates`, `mineable/axe|hoe|pickaxe`). Hay un namespace auxiliar
+  `diagonalfences` con un tag en formato antiguo `data/diagonalfences/tags/blocks/`
+  (integración con Diagonal Fences; no lo usa el juego base).
+- **Registros**: `BLOCK`, `ITEM` y `CREATIVE_MODE_TAB` (`mcwfences:mcwfences`, título
+  `itemGroup.mcwfences` = "Macaw's Fences & Walls"). No registra sonidos, entidades,
+  fluidos ni tipos de receta propios.
+- **Veredicto actual del analizador**: `no compatible` (exit 2), 17 bloqueos y 33
+  parciales. Bloqueos reales: `DoubleGate`, `FenceHitbox`, `MetalFence`,
+  `MetalFenceMiddle`, `StoneWiredFence`, `WiredFence`; bloqueos falsos positivos:
+  `Entity`/`LivingEntity`/`InsideBlockEffectApplier` (solo parámetros/API de
+  `entityInside`/`setPlacedBy`; no hay registro de entidades), `PushReaction`
+  (clasificado erróneamente como "fluidos/materiales"; es el enum de reacción a
+  pistones ya soportado como `push_reaction`), y las clases vanilla
+  `FenceBlock`/`FenceGateBlock`/`WallBlock`/`HorizontalDirectionalBlock`/`Mirror`/
+  `Rotation`/`RenderShape` (plantillas/API de bloque; `WallBlock` solo aparece en un
+  `instanceof` de `canConnect`, no hay ningún `WallBlock` registrado). `forceSolidOn`
+  es un motivo parcial real de propiedad no conservada.
+
+### 30.3 Comprobación de bloqueos de entidades, fluidos, sonidos y recetas
+
+| Bloqueo del analizador | Macaw's Doors | Macaw's Fences and Walls | Diagnóstico |
+|---|---|---|---|
+| Entidades (`net/minecraft/world/entity/*`) | `Entity`, `Player` en métodos de `JapaneseDoors`/`GarageDoor` | `Entity`, `LivingEntity`, `InsideBlockEffectApplier` en métodos de `DoubleGate`/`WiredFence`/`StoneWiredFence` | **Falso positivo** como registro: no se registra ningún `EntityType`; el comportamiento que los usa está en clases de bloque propias, que sí son un límite real. |
+| Fluidos/materiales | No hay fluidos; solo `MapColor` (permitido) | No hay fluidos; solo `MapColor` y `PushReaction` | **Falso positivo**: `PushReaction` se clasifica como fluido/material por el prefijo `world/level/material/`; no hay `Fluid`/`FluidState` ni registro `FLUID`. |
+| Sonidos (`BuiltInRegistries.SOUND_EVENT`) | 2 sonidos propios (`garage`, `shoji`) registrados en `SoundsInit` | Ninguno propio; solo `SoundType`/`SoundEvents` vanilla desde clases custom | **Real** en Doors para el modelo actual: el registro no está permitido y `sounds.json`+`.ogg` se copian como datos, pero el sonido de apertura/cierre de puertas custom lo reproduce código Java (`JapaneseDoors.playSound`) y el esquema de contenido solo tiene `open_sound`/`close_sound` para `*_fence_gate`. En Fences no hay registro de sonido; las referencias a `SoundEvents` son parte del comportamiento custom. |
+| Recetas/tipos de receta | `RecipeType` solo en `ToolTip.getBurnTime`; 313 recetas `minecraft:crafting_shaped` | 240 recetas vanilla (184 shaped + 56 stonecutting); sin clases de receta propias | **Falso positivo** en el bloqueo de recetas: no hay `RecipeSerializer`/tipo custom; el `getBurnTime=120` de los `print_*` sí es comportamiento que se perdería si se tratan como `Item` base. |
+
+Otros puntos comprobados: todos los `SoundType` usados (`WOOD`, `STONE`, `METAL`,
+`GRASS`, `CHERRY_WOOD`, `BAMBOO_WOOD`, `NETHER_WOOD`, `SCAFFOLDING`,
+`POPLAR_LEAVES`, `AZALEA_LEAVES`, `CHERRY_LEAVES`, etc.) son vanilla y el puente ya
+mapea los 131 de 26.3. Los `BlockItem` con subclase propia y los `ToolTip`/`print_*`
+son hoy un límite real del adaptador/generador (el bloque con `BlockItem` no exacto
+se omite y el generador rechaza el paquete; los `ToolTip` se exportan como ítem
+simple perdiendo nombre/tooltip/combustible).
+
+### 30.4 BetterEnd y BetterNether: `fabric.mod.json` y validación de Fabric Loader
+
+El analizador rechaza ambos jars con un único bloqueo:
+`fabric.mod.json inválido: Invalid control character at: line 6 column 132 (char 233)`
+en BetterEnd y `line 6 column 50 (char 157)` en BetterNether. Causa: el campo
+`description` contiene saltos de línea literales sin escapar dentro de la cadena JSON
+(JSON estricto los prohíbe). `tools/analyze_mod.py` usa `json.loads` en modo estricto;
+`tools/sync_content_mods.py` y `tools/generate_content_mod.py` también leen metadatos
+con `json.loads` estricto, así que tropezarían igual.
+
+Sin embargo, **Fabric Loader 0.20.1 acepta los metadatos**: se pasó cada jar por el
+bridge real (solo con el jar en un `mods` temporal, sin classpath de juego, sin
+ejecutar entrypoints) y Loader descubrió los mods `betterend 26.303.0` y
+`betternether 26.303.0` y pasó a resolver dependencias; el único error fue
+`MOD_RESOLUTION` por faltar `fabric-api` (en esa prueba sin adaptador), `bclib`,
+`wover` y `wunderlib` `26.303.x`. No se llegó a `main`. El parser JSON de Fabric
+Loader (Gson `JsonReader`) tolera esos caracteres de control en cadenas. Por tanto,
+el rechazo del analizador es un **falso positivo de metadatos**; el arreglo sería
+aceptar el mismo JSON que acepta Fabric Loader (p. ej. parseo tolerante solo para
+`fabric.mod.json`/metadatos) y no relajar la validación de recursos propios.
+
+Aun corrigiendo eso, BetterEnd/BetterNether no son viables para 0.2: declaran dos
+configs de Mixin (`common`/`client`), `accessWidener`, dependencias pesadas
+`bclib`/`wover`/`wunderlib`, worldgen/biomas/entidades y lógica Java; el analizador
+los seguiría rechazando por Mixin y contenido no representable.
+
+### 30.5 Licencias
+
+- **Macaw's Doors**: MIT según `fabric.mod.json`, Modrinth y el repositorio
+  `sketchmacaw/MacawsDoors` (GitHub API: licencia MIT). El jar no incluye un fichero
+  `LICENSE` raíz. Compatible con GPL-3.0-only; el jar no se redistribuye.
+- **Macaw's Fences and Walls**: MIT según `fabric.mod.json`, Modrinth y
+  `sketchmacaw/Fences` (GitHub API: licencia MIT). Igual: compatible, jar no
+  redistribuido.
+- **BetterEnd / BetterNether**: el código es **MIT** (`LICENSE` en el jar), pero los
+  **assets no**: `LICENSE.ASSETS` (fecha 2026-10-30) reserva todos los derechos
+  salvo una lista concreta bajo **CC BY-NC-SA 4.0** (en BetterEnd tres ficheros; en
+  BetterNether barcos, cofres-bote, libros, composteras, obsidiana llorosa, etc.), y
+  prohíbe copiar/extraer/modificar/redistribuir assets no permitidos. Aunque el campo
+  de licencia de Modrinth diga MIT, no conviene usar estos mods como fixtures
+  versionados ni redistribuir sus assets; además sus ecosistemas de dependencias no
+  encajan en 0.2.
+
+### 30.6 Viabilidad de la meta y coste
+
+**Conclusión: la meta «que funcionen Macaw's Doors y Macaw's Fences and Walls» con
+fidelidad completa no es viable en 0.2 con el enfoque actual de contenido declarativo
+sin portar comportamiento Java a código nativo/Wasm.** Parte importante de los
+bloques sí son plantillas vanilla o subclases con solo forma/sonido, pero hay bloques
+con lógica propia que ninguna plantilla de Horizon puede reproducir sin hooks
+nativos. Desglose (sin ejecutar nada, cifras del bytecode):
+
+- **Doors (300 bloques)**:
+  - 240 `DoorBlock` directos: representables con plantilla de puerta y `BlockSetType`
+    equivalente. Coste bajo.
+  - 28 `JapaneseDoors` + 26 `StableDoor`: misma máquina de estados que `DoorBlock`;
+    se pueden generar con plantilla de puerta + `shapes`/`collision_shapes`
+    declarativos, pero se pierde el sonido custom `shoji` (el esquema de contenido no
+    tiene sonido de apertura/cierre de puerta; solo de fence gate) y hay que verificar
+    diferencias menores de `neighborChanged`/`setOpen`/`useWithoutItem`. Sin las
+    formas propias se sustituiría la silueta por la vanilla, algo que debe figurar
+    como pérdida explícita, no silenciosa.
+  - 6 `GarageDoor`: no representables como contenido puro (persiana vertical
+    multibloque, `part` propio, apertura recursiva y redstone); requieren port
+    nativo/Wasm por bloque o quedar fuera con aviso explícito.
+  - 13 `print_*`: ítems de crafting simples; se pierde como mínimo el tooltip y el
+    `getBurnTime=120` si se tratan como `Item` base (se podría estudiar componente de
+    combustible/descripción, pero no está en el generador actual).
+- **Fences and Walls (198 bloques)**:
+  - 123 (`82 FenceBlock` + `41 FenceGateBlock`): representables con plantillas
+    vanilla de valla/puerta de valla; los gates de madera necesitan mapear su
+    `WoodType` para conservar sonidos de apertura/cierre; los de piedra usan
+    `WoodType.OAK` con sonido `STONE`; los 15 railing gates usan `forceSolidOn`
+    (propiedad no conservada hoy).
+  - 28 `FenceHitbox`: plantilla de valla + formas declarativas propias (hay que
+    extraer las cajas `POST/SIDE_*`); sin formas se sustituiría la forma.
+  - 15 `WiredFence`/`StoneWiredFence`: plantilla de valla conserva conexión, pero se
+    pierde el daño `damageSources().cactus()` (1 o 4) al entrar; para conservarlo hace
+    falta un hook `entity_inside` en un mod nativo/Wasm.
+  - 32 (`5 MetalFence` + `9 MetalFenceMiddle` + `18 DoubleGate`): estados y lógica
+    propios (partes verticales, doble puerta, conexión custom); no representables con
+    plantillas vanilla actuales sin port nativo/Wasm.
+  - 32 bloques con `StackableTooltip`: se pierde el tooltip/nombre de descripción si
+    se tratan como `BlockItem` base.
+
+Coste orientativo de ingeniería (sin contar BetterEnd/Nether):
+
+| Fase | Contenido | Coste estimado | Riesgo |
+|---|---|---|---|
+| A | Plantillas de bloque variante en adaptador/generador (`DoorBlock`, `FenceBlock`, `FenceGateBlock`, `WallBlock`), `BlockSetType`/`WoodType`, `use_block_description_prefix`, tags, `open_sound`/`close_sound` en gates, pruebas y verificación temporal | ~1–2 días | Bajo/medio; desbloquea 240 puertas + 123 vallas/gates sin pérdida de comportamiento vanilla |
+| B | Corregir falsos positivos del analizador (entidades, `PushReaction`, `RecipeType`, clases vanilla de plantilla/API), parseo tolerante de metadatos como Fabric Loader, y política explícita de advertencias/pérdidas (nunca sustituir en silencio) | ~0,5–1 día | Bajo; mejora veredictos sin ampliar el alcance de ejecución |
+| C | `shapes`/`collision_shapes` declarativos extraídos para `JapaneseDoors`, `StableDoor`, `FenceHitbox`; documentar pérdida de `shoji` y de tooltips/combustible; pruebas | ~1–2 días | Medio; requiere extraer cajas de forma fiable y comprobar estados |
+| D | Port de comportamiento para `GarageDoor`, `DoubleGate`, `MetalFence`/`MetalFenceMiddle` y daño de `WiredFence`/`StoneWiredFence` mediante hooks nativos/Wasm de Horizon | ~5–10+ días y fuera de «contenido declarativo»; cambiaría la arquitectura del generador | Alto; no recomendable para 0.2 |
+
+Además, la política actual del generador **rechaza el paquete completo** si hay
+cualquier bloque/ítem omitido o registro no soportado, y valida recetas/pestañas
+contra los ids omitidos. Por tanto, mientras no se decida una política explícita de
+paquete parcial (avisos por bloque y poda coherente de recetas/pestaña, o exclusión
+del mod), Macaw's Doors/Fences no se pueden instalar «a medias» sin incumplir esa
+regla. **No se propone sustituir `GarageDoor`/`DoubleGate`/etc. por una puerta o valla
+vanilla en silencio.**
+
+### 30.7 Propuesta
+
+1. **No fijar Macaw's completos como criterio de éxito de 0.2.** Usarlos como banco de
+   pruebas de casos límite y, si se quiere, aceptar un alcance explícito:
+   - opción recomendada para 0.2: plantillas de variantes de bloque (Fase A) + arreglo
+     de analizador y advertencias (Fase B), con un mod de prueba propio de puerta,
+     valla, muro y puerta de valla generado desde clases vanilla;
+   - opción Macaw parcial (Fase C) solo con una decisión explícita del usuario sobre
+     política de paquetes parciales, lista de bloques omitidos y pérdidas documentadas
+     (sonido `shoji`, tooltips, `forceSolidOn`, etc.).
+2. **Familia alternativa propuesta** si se quiere una meta 0.2 de mods reales que
+   encaje de verdad en contenido declarativo: mods de **variantes de bloque basadas
+   solo en clases vanilla** (`SlabBlock`, `StairBlock`, `WallBlock`, `FenceBlock`,
+   `FenceGateBlock`, `DoorBlock`, etc.), sin subclases propias ni lógica Java de
+   bloque. Candidatos 26.3 de licencia permisiva a revisar antes de elegir (solo
+   listados en Modrinth en esta investigación, **no** descargados ni verificados
+   todavía): `new-slabs-stairs-walls` (MIT), `guts` (MIT), `morebricks` (MIT),
+   `terracotta-things` (MIT), `gimmie-some-block-variants` (MIT, slug
+   `gimme-some-block-variants`). Habría que repetir con ellos la inspección de clases
+   y licencias antes de fijar el objetivo.
+3. Cuando se apruebe el alcance, implementar por commits pequeños: analizador
+   (falsos positivos y metadatos tolerantes) con tests; adaptador de plantillas
+   vanilla y generador con tests; política de advertencias/omisiones sin sustituciones
+   silenciosas; verificación en instancia temporal aislada. No tocar el pin de
+   Horizon ni `v0.1.0`.
+
+## 31. Implementación de variantes de bloque vanilla y prueba con candidatos MIT (rama `feat/block-variants`)
+
+### 31.1 Implementación
+
+Sin modificar el pin de Horizon (`c666da0`) ni `v0.1.0`:
+
+- **Metadatos**: `tools/fabric_json.py` aporta el parseo de `fabric.mod.json` con la
+  misma tolerancia que Fabric Loader (saltos de línea literales dentro de cadenas,
+  rechazo de `NaN`/`Infinity`, sin comentarios, comas finales ni comillas simples) y se
+  usa desde `tools/analyze_mod.py`, `tools/sync_content_mods.py` y
+  `tools/generate_content_mod.py`.
+- **Analizador**: se dejan de clasificar como bloqueo falsos positivos confirmados
+  (`PushReaction`, `RecipeType`, `Abilities`, `Ingredient`, clases vanilla de
+  plantilla/estados y entidades/API usadas solo en firmas) y se rechazan subclases de
+  bloque/ítem con métodos sobrescritos no representables. Las propiedades
+  `forceSolidOn`/`forceSolidOff` se siguen considerando no representables.
+- **Adaptador** (`FabricCommandAdapter`):
+  - `DoorBlock` → `minecraft:<BlockSetType>_door`; `FenceBlock` →
+    `minecraft:oak_fence`; `FenceGateBlock` → `minecraft:<WoodType>_fence_gate`;
+    `StairBlock` → plantilla vanilla con el mismo bloque base o
+    `minecraft:oak_stairs`; `SlabBlock` → `minecraft:oak_slab`; `WallBlock` →
+    `minecraft:cobblestone_wall`.
+  - La búsqueda de plantilla de escalera filtra ahora solo bloques vanilla: antes
+    podía devolver la propia escalera del mod (`newwalls:calcite_stairs`) como
+    plantilla.
+  - Subclases de plantilla admitidas solo si no declaran métodos ni interfaces
+    propias; `BlockItem` propio solo si es una subclase neutral; `Item` propio solo
+    permite sobrescribir `use(Level, Player, InteractionHand)`.
+  - Antes de recoger contenido se rellena `Item.BY_BLOCK` con los `BlockItem`
+    registrados por los mods, para que `Block.asItem()` (usado por
+    `CreativeModeTab.Output.accept(Block)`) no devuelva aire en pestañas creativas.
+  - `Bridge.modNamespaces` no reclama el namespace `c` de tags de convención Fabric
+    (Horizon rechaza declararlo en el manifiesto; el generador sigue copiando sus
+    tags sin incluirlo en `namespaces`).
+- **Loot tables legacy**: `tools/loot_tables.py` normaliza las tablas de botín de los
+  mods antes de copiarlas al `.hmod`: objetos de condición con clave `condition` →
+  `type`, cadenas de funciones `functions` → `modifier`, funciones con clave
+  `function` → `type`, `match_tool` antiguo (`enchantments`/`enchantment`, `items` en
+  lista de un elemento) → `predicates.minecraft:enchantments`/`enchantments`/cadena,
+  y rutas `loot_tables/` → `loot_table/`. También rechaza con un error explícito
+  cualquier condición, función o tipo de entrada que Horizon no evalúe; nunca instala
+  un bloque cuyos drops pudieran perderse o cambiar en silencio. El analizador usa la
+  misma validación/normalización.
+- **Fixture propio** (`tests/fixtures/block-variants`, `tools/build_block_variants_mod.py`
+  y `tools/test_block_variants.py`): registra puerta, valla, puerta de valla,
+  escalera, losa y muro con `BlockItem`, recursos y su test de generación/rechazo de
+  subclases con comportamiento.
+
+### 31.2 Pruebas automáticas
+
+Ejecutadas en local:
+
+- Todos los `tools/test_*.py` (16 scripts) pasan: `test_block_variants.py` genera las
+  6 variantes con sus plantillas, tags, blockstates, modelos, loot tables y rechaza la
+  subclase con `getShape` sobrescrito; además comprueba la traducción de una loot table
+  legacy y el rechazo de una condición desconocida por generador y analizador.
+  `test_loot_tables.py` cubre condiciones legacy, `functions`→`modifier`, losa doble
+  (`block_state_property` + `set_count` + `explosion_decay`), `survives_explosion`,
+  `silk touch` (`match_tool` antiguo y predicado con nombre) y el rechazo de
+  condiciones/funciones/entradas no soportadas; `test_mod_analysis.py` cubre metadatos
+  con saltos de línea, comentarios/comas finales rechazados, `Abilities`/`Ingredient`,
+  `Item` con override y loot tables legacy/incompatibles; el resto de pruebas de
+  bridge, comandos, ítems, contenido, sincronización, resource loader, sonidos,
+  pestañas, BlockItem vanilla y access wideners también pasa.
+- `cargo fmt -- --check`, `cargo clippy --offline --all-targets -- -D warnings` y
+  `cargo test --offline`: 47 tests Rust pasan.
+
+### 31.3 Verificación headless del fixture propio
+
+En instancia temporal nueva (`/tmp/opencode/fl-block-variants/run4`, mundo
+`Variants4`, cliente del pin `c666da0`), con salida `command-output.jsonl` y código de
+salida 0:
+
+- **Puerta**: colocada en `half=lower`/`half=upper`; abierta con `use_block`
+  (`open=true` en ambas mitades); rota (aire en ambas posiciones); drop recogido
+  (`/clear` → `Removed 1 item(s)`).
+- **Valla**: dos vallas conectadas (`east=true`/`west=true`); rotas ambas; 2 drops
+  recogidos.
+- **Puerta de valla**: `open=false` → `use_block` → `open=true`; rota; drop recogido.
+- **Escalera**: colocada, rota y drop recogido.
+- **Losa**: `type=bottom`, rota y drop recogido.
+- **Muro**: dos muros conectados (`east=low`/`west=low`); rotos ambos; 2 drops
+  recogidos.
+- Resultado: 21 comprobaciones `/execute if block` correctas y 8 `/clear` con
+  `Removed 1 item(s)`; sin incidencias. Se usó terreno normal (sin `--test-terrain`;
+  con este pin, `--test-terrain` en nuestros arranques temporales se quedó en
+  `Selecting global world spawn`).
+
+### 31.4 Candidatos MIT probados en instancias temporales
+
+Los jars y assets de terceros se mantuvieron solo en `/tmp` (no se copiaron al repo).
+Licencias MIT comprobadas en `fabric.mod.json`/Modrinth:
+
+| Mod (versión) | ID | Analizador | Generación / ejecución |
+|---|---|---|---|
+| New Slabs, Stairs & Walls 2.0.23 | `newwalls` | `parcial`, 0 bloqueos; 66 loot tables legacy detectadas y normalizables | Genera **66 bloques** (0 ítems separados: los `BlockItem` son implícitos; 1119 ficheros) y arranca. En mundo temporal `LootAll1` con supervivencia y pico de diamante: **66/66 bloques** colocados, rotos y con 1 drop recogido, y **13/13 losas dobles** (`type=double`) colocadas, rotas y con 2 drops recogidos; 171 comprobaciones `/execute if block`, 0 errores. |
+| MoreBricks 2.0.0+26.3 | `morebricks` | `parcial` (`forceSolidOn`) | El generador rechaza el paquete: los muros invocan `forceSolidOn` (no representable), sus bloques se omiten y las referencias en tags/loot tables impiden generar un paquete parcial. No se ejecutó en juego. |
+| Log Stairs & Slabs 0.3.1+mc26.3 | `logstairs` | `parcial` (sin bloqueos tras aceptar `Abilities`) | Falla en `onInitialize`: `RuntimeException: Not a hookable fire block: Block{minecraft:fire}` desde `FlammableBlockRegistry`; el Mixin de `fabric-content-registries-v0` no se aplica en el bridge. No se ejecutó en juego. |
+
+**Loot tables legacy observadas en New Slabs, Stairs & Walls.** Sin la normalización,
+Horizon no evalúa dos formas antiguas del jar:
+
+- **53 tablas** (todos los bloques no-losa) usan en el pool
+  `"conditions": [{"condition": "minecraft:survives_explosion"}]`. Horizon lee `type`
+  en los objetos de condición y no `condition`; al obtener una condición desconocida
+  devuelve `false` y omite el pool completo, por lo que el bloque no suelta nada.
+- **13 tablas de losa** usan `"functions"` en la entrada, pero Horizon solo lee
+  `"modifier"`; por tanto ignora `minecraft:set_count` (que debe dar 2 en
+  `type=double`), `minecraft:explosion_decay` y la condición
+  `{"condition":"minecraft:block_state_property", ...}` (clave `condition` en lugar
+  de `type`). La losa normal suelta 1 bien, pero la doble también soltaría 1 y las
+  explosiones no aplicarían `explosion_decay`.
+- El generador traduce esas formas equivalentes a las que sí evalúa Horizon
+  (`condition`→`type`, `functions`→`modifier`, `function`→`type`), conservando
+  `survives_explosion`, `set_count` con `count=2` y `explosion_decay`; la condición
+  `block_state_property` con `block`/`properties` se traduce a `match_block` con
+  `blocks`/`state` (ver §31.7). Para `silk touch`, traduce el `match_tool`
+  antiguo (`enchantments`/`enchantment` y `items` en lista de un elemento) a
+  `predicates.minecraft:enchantments`/`enchantments`/cadena o lo conserva si ya es un
+  predicado con nombre. Cualquier condición, función o entrada no soportada se
+  rechaza con mensaje explícito en generador y analizador (ver `tools/loot_tables.py`
+  y `test_loot_tables.py`). NewWalls generó 171 constructos legacy traducidos
+  (incluidas las condiciones plurales convertidas a `condition` singular); sus 66
+  loot tables quedaron normalizadas en el `.hmod`.
+
+Descartados antes de ejecutar por reglas de representabilidad: `gimme-some-block-variants`
+(`ButtonBlock`/`PressurePlateBlock`), `terracotta-things` (subclase de losa con métodos
+sobrescritos), `terracotta-stairs` (namespace inválido, recetas/API no representables)
+y Universal Wood (Mixins, block entities y lógica propia).
+
+### 31.5 Estado y actualización de `ferroloom-test`
+
+- Variantes de bloque vanilla implementadas y verificadas de extremo a extremo con el
+  fixture propio (colocar, abrir, conectar, romper y drops). Un mod MIT real
+  (`newwalls`) demuestra el flujo completo de generación/carga/colocación/estados/
+  rotura y drops: sus 66 bloques y sus 13 losas dobles se probaron en supervivencia
+  con los drops correctos, incluidas las condiciones/funciones legacy traducidas y el
+  rechazo de construcciones no soportadas.
+- `ferroloom-test` se actualizó sin abrir el juego: runtime del bridge en
+  `ferroloom/bridge`, `sync_content_mods.py` con 5 mods sin cambios, 2 omitidos y 0
+  fallos; los 68 ficheros de `saves/` conservaron el mismo SHA-256 antes y después y
+  no se tocaron logs, opciones ni historial.
+
+
+### 31.6 Correcciones tras la revisión de CodeRabbit del PR #2
+
+- **`c` en el puente/generador**: `modNamespaces` vuelve a incluir `c` para recolectar
+  contenido y registros no soportados en ese namespace; el generador ya no lo declara
+  en `namespaces` del manifiesto, copia solo `data/c/tags/` y rechaza el resto de
+  recursos/contenido en `c` con mensaje claro. El analizador aplica la misma regla.
+- **Métodos auxiliares de `Item.use`**: el adaptador y el analizador dejan de tratar
+  métodos `private`/`static`/sintéticos (incluidos lambdas del compilador) como
+  overrides no representables; los hooks reales sobrescritos siguen rechazándose.
+- **Luz variable por estado**: el adaptador compara la emisión de luz de todos los
+  estados del bloque; si difiere del estado por defecto, omite el bloque con aviso.
+- **Parser de clases truncadas**: las lecturas fuera de rango del class file lanzan
+  `AnalysisError` y se registran como bloqueo de clase inválida, sin traza Python.
+- **Colisiones y namespace en loot tables**: las rutas `loot_tables/` e
+  `item_modifiers/` se traducen reemplazando solo el segmento de directorio (se
+  conserva un namespace llamado `loot_tables`); generador y analizador rechazan
+  colisiones entre ruta singular y plural.
+- **Loot tables anidadas y modificadores**: se normalizan entradas dentro de
+  `set_contents`, se traduce `loot_table.name` → `value` con validación, las
+  condiciones plurales se convierten a `condition` singular (con `all_of` si son
+  varias) y las referencias de modificador con nombre se resuelven desde los
+  `item_modifier` copiados inlineando su definición; las referencias sin definición
+  se rechazan. La prueba de juego confirmó que el motor de drops de bloques ya
+  evaluaba las condiciones plurales, pero la forma singular es equivalente y cubre
+  también al motor de loot del mundo.
+- **Sync**: se añadió `generator_version` al estado de paquetes generados para
+  regenerar artefactos de reglas anteriores; si el artefacto antiguo no supera las
+  reglas actuales se deja de activar. Un fallo de generación de un reemplazo con el
+  mismo mod id y otro nombre de fichero ya no elimina el paquete/anterior estado por
+  la pasada de limpieza.
+- Pruebas añadidas en `test_mod_analysis.py`, `test_block_variants.py`,
+  `test_loot_tables.py` y `test_sync_content_mods.py`; toda la suite Python (16
+  scripts), `ci_python_tests.py`, Rust (47 tests), `cargo fmt --check` y clippy pasan.
+
+### 31.7 Corrección: `block_state_property` → `match_block` y prueba de mundo abierto
+
+El commit `3653c4d` dejó en el `.hmod` de NewWalls la condición legacy
+`minecraft:block_state_property` en las 13 tablas de losa. Al abrir el mundo, el
+cliente del pin `c666da0` abortó con
+`Unknown minecraft:loot_condition_type minecraft:block_state_property` en esas 13
+tablas (reproducido en instancia temporal con una copia del `.hmod` instalado, sin
+tocar `ferroloom-test` ni usar `--safeMode`).
+
+Comprobado en el pin `c666da0` (fuentes del commit y `registries.json` preparado):
+
+- **Carga del datapack**: `registry_graph/fields.rs` valida el campo `type` de toda
+  condición contra el registro `minecraft:loot_condition_type`; en 26.3 ese registro
+  contiene `minecraft:match_block` y no `minecraft:block_state_property`, así que el
+  cargador solo admite `type: "minecraft:match_block"`.
+- **Drops de bloque**: `horizon-items/src/items.rs` (`LootContext::condition` y
+  `matches_block_state`) evalúa tanto `minecraft:match_block` como
+  `minecraft:block_state_property` y lee `blocks` o `block` y `state` o
+  `properties`; las loot tables vanilla 26.3 usan `match_block` con `blocks` y
+  `state`. La forma común a ambos evaluadores es, por tanto,
+  `{"type":"minecraft:match_block","blocks":"<id>","state":{...}}`.
+
+Correcciones:
+
+- `tools/loot_tables.py` traduce el alias legacy `minecraft:block_state_property` a
+  `minecraft:match_block` y normaliza `block`→`blocks` y `properties`→`state`
+  (rechazando conflictos, tipos inválidos, ausencia de bloque o el alias como cadena
+  sin payload). `block_state_property` deja de ser un tipo emitido; generador y
+  analizador comparten la traducción.
+- `tools/sync_content_mods.py`: `GENERATION_VERSION = 2` para regenerar los `.hmod`
+  instalados con la versión 1; `test_sync_content_mods.py` comprueba la regeneración
+  desde la versión anterior.
+- Pruebas unitarias nuevas en `test_loot_tables.py` (forma canónica `match_block`,
+  conflictos y bloque ausente) y expectativas actualizadas en `test_block_variants.py`.
+- `test_block_variants.py` añade `verify_generated_world_load`: abre un mundo en una
+  instancia temporal con el `.hmod` generado a partir del jar con loot legacy, usando
+  el cliente del pin `c666da0` y el arnés de comandos. Comprueba que el mundo carga sin
+  errores de datapack y que una losa simple suelta 1 objeto y una losa doble suelta 2
+  al romperlas con pico de diamante (`/clear` → 1 y 2). El `.hmod` conserva además
+  `explosion_decay` y el test de `test_loot_tables.py` cubre la traducción de
+  `match_tool`/silk touch.
+- Reverificación temporal de NewWalls con el `.hmod` regenerado: 66/66 bloques y
+  13/13 losas dobles, 171 comprobaciones de estado correctas y 79 `/clear` (66 con 1
+  objeto y 13 con 2), sin errores de carga.
+- `ferroloom-test` actualizado con `sync_content_mods.py` sin abrir el juego: 6 mods
+  regenerados con `generator_version=2`, 2 omitidos y 0 fallos; `newwalls.hmod` ya no
+  contiene `block_state_property` (13 `match_block` y 53 `survives_explosion`). Los 68
+  ficheros de `saves/` mantienen su SHA-256 y no se tocaron logs/opciones/historial.
