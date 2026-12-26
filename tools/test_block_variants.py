@@ -276,6 +276,46 @@ BAD_SOLID_SIMPLE_METADATA = {
 }
 
 
+
+BAD_NO_SOUND_SOURCE = """\
+package dev.ferroloom.fixture.badnosound;
+
+import net.fabricmc.api.ModInitializer;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockBehaviour;
+
+public final class BadNoSoundMod implements ModInitializer {
+    @Override
+    public void onInitialize() {
+        ResourceKey<Block> key = ResourceKey.create(
+                Registries.BLOCK,
+                Identifier.fromNamespaceAndPath("ferroloom_badnosound", "silent_block"));
+        Registry.register(
+                BuiltInRegistries.BLOCK,
+                key,
+                new Block(BlockBehaviour.Properties.of()
+                        .setId(key)
+                        .strength(2.0F)
+                        .noSound()));
+    }
+}
+"""
+
+BAD_NO_SOUND_METADATA = {
+    "schemaVersion": 1,
+    "id": "ferroloom_badnosound",
+    "version": "1.0.0",
+    "name": "Bad noSound Fixture",
+    "environment": "client",
+    "entrypoints": {"main": ["dev.ferroloom.fixture.badnosound.BadNoSoundMod"]},
+    "depends": {"fabricloader": ">=0.20.1", "minecraft": "*", "java": ">=25"},
+}
+
 def compile_source_jar(
     tmp: Path,
     label: str,
@@ -323,6 +363,17 @@ def compile_bad_light(tmp: Path) -> Path:
         "BadLightMod.java",
         BAD_LIGHT_SOURCE,
         BAD_LIGHT_METADATA,
+    )
+
+
+def compile_bad_no_sound(tmp: Path) -> Path:
+    return compile_source_jar(
+        tmp,
+        "bad-no-sound",
+        "dev/ferroloom/fixture/badnosound",
+        "BadNoSoundMod.java",
+        BAD_NO_SOUND_SOURCE,
+        BAD_NO_SOUND_METADATA,
     )
 
 
@@ -715,6 +766,26 @@ def main() -> None:
             bad_light_analysis.blockers,
             bad_light_analysis.partial,
         )
+
+        # A block with no sound set must be omitted with an explicit warning,
+        # never replaced with a different sound.
+        bad_no_sound_jar = compile_bad_no_sound(tmp)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            try:
+                generate_content_mod(
+                    bad_no_sound_jar,
+                    tmp / "bad-no-sound-out",
+                    game_classpath=game_classpath,
+                )
+            except RuntimeError as exc:
+                no_sound_message = str(exc)
+            else:
+                raise AssertionError("noSound block unexpectedly generated content")
+        assert "block sound set <none>" in err.getvalue(), err.getvalue()
+        assert "not mapped to a vanilla block sound" in err.getvalue(), err.getvalue()
+        assert "registers content Horizon cannot represent" in no_sound_message, no_sound_message
+        assert not (tmp / "bad-no-sound-out" / "ferroloom_badnosound.hmod").exists()
 
         # forceSolidOn is accepted only when the chosen vanilla template already
         # enables it (walls/fences/gates in pin 0342a42), while forceSolidOff and

@@ -698,6 +698,7 @@ def classify_external_class(name: str) -> tuple[str, str] | None:
             "net/minecraft/core/registries/Registries",
             "net/minecraft/resources/Identifier",
             "net/minecraft/resources/ResourceKey",
+            "net/minecraft/references/BlockItemId",
         }
         if name in allowed_core or name.startswith("net/minecraft/tags/"):
             return None

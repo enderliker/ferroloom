@@ -39,7 +39,8 @@ STATE_SCHEMA = 1
 # .hmod files from older rules must be regenerated before they are trusted.
 # v2: legacy block_state_property conditions are emitted as 26.3 match_block.
 # v3: forceSolidOn accepted when the chosen vanilla template already enables it.
-GENERATION_VERSION = 3
+# v4: Minecraft 26.4.1 block sound-set mapping and content target.
+GENERATION_VERSION = 4
 DEFAULT_OUT = sys.stdout
 
 

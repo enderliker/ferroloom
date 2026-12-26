@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bridge-level feasibility test for a mod using Fabric API/Brigadier/Component.
 
-Requires a local read-only Minecraft 26.3 installation (see build_real_api_mod.py).
+Requires a local read-only Minecraft 26.4.1 installation (see build_real_api_mod.py).
 """
 
 from __future__ import annotations
