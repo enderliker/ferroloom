@@ -4466,8 +4466,9 @@ Sin modificar el pin de Horizon (`c666da0`) ni `v0.1.0`:
 - **Analizador**: se dejan de clasificar como bloqueo falsos positivos confirmados
   (`PushReaction`, `RecipeType`, `Abilities`, `Ingredient`, clases vanilla de
   plantilla/estados y entidades/API usadas solo en firmas) y se rechazan subclases de
-  bloque/ítem con métodos sobrescritos no representables. Las propiedades
-  `forceSolidOn`/`forceSolidOff` se siguen considerando no representables.
+  bloque/ítem con métodos sobrescritos no representables. En este PR las propiedades
+  `forceSolidOn`/`forceSolidOff` se consideraban no representables; §32 ajusta
+  `forceSolidOn` cuando la plantilla elegida ya lo activa en el pin.
 - **Adaptador** (`FabricCommandAdapter`):
   - `DoorBlock` → `minecraft:<BlockSetType>_door`; `FenceBlock` →
     `minecraft:oak_fence`; `FenceGateBlock` → `minecraft:<WoodType>_fence_gate`;
@@ -4548,7 +4549,7 @@ Licencias MIT comprobadas en `fabric.mod.json`/Modrinth:
 | Mod (versión) | ID | Analizador | Generación / ejecución |
 |---|---|---|---|
 | New Slabs, Stairs & Walls 2.0.23 | `newwalls` | `parcial`, 0 bloqueos; 66 loot tables legacy detectadas y normalizables | Genera **66 bloques** (0 ítems separados: los `BlockItem` son implícitos; 1119 ficheros) y arranca. En mundo temporal `LootAll1` con supervivencia y pico de diamante: **66/66 bloques** colocados, rotos y con 1 drop recogido, y **13/13 losas dobles** (`type=double`) colocadas, rotas y con 2 drops recogidos; 171 comprobaciones `/execute if block`, 0 errores. |
-| MoreBricks 2.0.0+26.3 | `morebricks` | `parcial` (`forceSolidOn`) | El generador rechaza el paquete: los muros invocan `forceSolidOn` (no representable), sus bloques se omiten y las referencias en tags/loot tables impiden generar un paquete parcial. No se ejecutó en juego. |
+| MoreBricks 2.0.0+26.3 | `morebricks` | `parcial` (`forceSolidOn`) | En este PR el generador rechazaba el paquete porque los muros invocan `forceSolidOn`; §32 lo acepta (la plantilla `cobblestone_wall` ya lo activa en el pin) y lo verifica en juego. |
 | Log Stairs & Slabs 0.3.1+mc26.3 | `logstairs` | `parcial` (sin bloqueos tras aceptar `Abilities`) | Falla en `onInitialize`: `RuntimeException: Not a hookable fire block: Block{minecraft:fire}` desde `FlammableBlockRegistry`; el Mixin de `fabric-content-registries-v0` no se aplica en el bridge. No se ejecutó en juego. |
 
 **Loot tables legacy observadas en New Slabs, Stairs & Walls.** Sin la normalización,
@@ -4678,3 +4679,88 @@ Correcciones:
   regenerados con `generator_version=2`, 2 omitidos y 0 fallos; `newwalls.hmod` ya no
   contiene `block_state_property` (13 `match_block` y 53 `survives_explosion`). Los 68
   ficheros de `saves/` mantienen su SHA-256 y no se tocaron logs/opciones/historial.
+
+
+## 32. `forceSolidOn` en plantillas vanilla que ya lo activan (rama `fix/force-solid`)
+
+Rama creada tras actualizar `master` y comprobar que el PR #2 está fusionado
+(`5246a09 Merge pull request #2 from enderliker/feat/block-variants`). Sin cambios en
+el pin de Horizon (`c666da0`) ni en `v0.1.0`.
+
+### 32.1 Datos del pin
+
+Comprobado en `worldgen/blocks/block-properties.nbt` de los recursos preparados del pin
+`c666da0` (bit 0 = `forceSolidOn`, bit 1 = `forceSolidOff`):
+
+- `forceSolidOn` activo en los **32 muros** (`*_wall`), las **13 puertas de valla**
+  (`*_fence_gate`) y `minecraft:oak_fence` (plantilla elegida por el adaptador para
+  `FenceBlock`).
+- `forceSolidOn` inactivo en las **22 puertas**, **97 escaleras**, **101 losas** y
+  `minecraft:stone` (plantilla de `Block` simple).
+- `forceSolidOff` activo solo en 8 bloques vanilla que no son plantillas soportadas
+  (`ladder`, `chorus_flower`, `azalea`, `snow`, `big_dripleaf`, `end_rod`,
+  `flowering_azalea`, `chorus_plant`).
+
+Como el generador declara la plantilla vanilla y Horizon hereda sus flags de
+`block-properties.nbt`, no hace falta emitir `forceSolidOn` en la declaración: un muro,
+valla o puerta de valla del mod ya obtiene la misma solidez que su plantilla.
+
+### 32.2 Cambios
+
+- **Adaptador** (`FabricCommandAdapter`): acepta `forceSolidOn` solo si la propiedad
+  está activa en la plantilla vanilla elegida (`blockTemplate()`); si la plantilla es
+  `null` o no lo activa, omite el bloque con aviso. `forceSolidOff` se sigue rechazando
+  siempre, igual que el resto de casos no coincidentes. Los bloques de la fixture de
+  variantes usan `forceSolidOn` en valla, puerta de valla y muro (casos positivos).
+- **Analizador** (`analyze_mod.py`): aplica la misma regla estática con el mapa derivado
+  del pin (`FenceBlock`/`FenceGateBlock`/`WallBlock` → plantilla con `forceSolidOn`;
+  `DoorBlock`/`StairBlock`/`SlabBlock`/`Block` simple → sin `forceSolidOn`). Rechaza
+  con bloqueo `forceSolidOff` en cualquier caso y `forceSolidOn` si la clase no
+  referencia ninguna plantilla que lo active en vanilla 26.3; cuando coincide lo
+  registra como soportado y no deja motivo parcial por `forceSolidOn`.
+- **Generación**: `tools/sync_content_mods.py` sube `GENERATION_VERSION` de 2 a **3**,
+  porque cambia el resultado generado (antes un mod con muros `forceSolidOn` se
+  rechazaba; ahora genera paquete) y los `.hmod` antiguos deben regenerarse.
+- **Pruebas** (`tools/test_block_variants.py`, fixture):
+  - Positivos: valla, puerta de valla y muro con `forceSolidOn` generan las 6
+    variantes y el analizador las declara `compatible` con el soporte de
+    `forceSolidOn`.
+  - Negativos: `forceSolidOn` en losa (plantilla `minecraft:oak_slab` no lo activa),
+    `forceSolidOn` en `Block` simple (`minecraft:stone` no lo activa) y
+    `forceSolidOff` en muro son rechazados por generador y analizador (`no compatible`).
+
+### 32.3 Verificación local
+
+- Todos los `tools/test_*.py` (16 scripts) pasan, incluidos
+  `test_block_variants.py` (mundo temporal con el fixture y los casos de `forceSolidOn`)
+  y `test_mod_analysis.py`.
+- `cargo fmt -- --check`, `cargo clippy --offline --all-targets -- -D warnings` y
+  `cargo test --offline`: **47 tests Rust pasan**.
+
+### 32.4 MoreBricks 2.0.0+26.3 en instancia temporal
+
+Probado con el jar de MoreBricks 2.0.0+26.3 (MIT, solo en `/tmp`, no versionado) en una
+instancia temporal nueva con el cliente del pin `c666da0`, terreno normal, mundo
+`MoreBricksForceSolid` abierto con el arnés de comandos (`command-output.jsonl`, código
+de salida 0):
+
+- **Analizador**: `parcial` (29 motivos de datagen/cliente/loot no verificados; ningún
+  motivo por `forceSolidOn`, que aparece como plantilla soportada).
+- **Generación**: `morebricks.hmod` con **12 bloques** (`granite`, `diorite` y
+  `andesite`: `*_bricks`, `*_brick_stairs`, `*_brick_slab`, `*_brick_wall`), plantillas
+  `minecraft:stone`, `minecraft:oak_stairs`, `minecraft:oak_slab` y
+  `minecraft:cobblestone_wall`, y **181 ficheros** de contenido (45 recetas,
+  45 advancements, 12 loot tables, tags, assets y pestaña creativa).
+- **Recetas**: las **45/45** responden `Unlocked 1 recipe(s)` con
+  `/recipe give @s morebricks:<receta>`.
+- **12 bloques**: los 12 se colocan con su ítem (`use_block`), se comprueban con
+  `/execute if block` y se rompen con pico de diamante en supervivencia (21
+  colocaciones y 18 roturas; los muros se rompen por pares).
+- **Conexiones de muros**: en los tres sets, dos muros adyacentes en
+  `(0,100,0)`/`(1,100,0)` quedan con `east=low`/`west=low` (`Test passed` en ambos).
+- **Drops**: 39 comprobaciones `/execute if block` correctas y 15 `/clear` con los
+  recuentos esperados (21 objetos en total): 1 por bloque/escalera/muro, 1 por losa
+  simple y **2 por losa doble** (`type=double`), en los tres sets.
+- **`forceSolidOn` de los muros**: los muros usan la plantilla `cobblestone_wall`
+  (que ya tiene `forceSolidOn` en el pin); no se emite propiedad extra y el mundo abre
+  sin errores de datapack ni de bloques.

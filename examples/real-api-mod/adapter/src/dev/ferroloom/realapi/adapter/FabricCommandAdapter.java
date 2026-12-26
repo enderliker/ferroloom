@@ -525,6 +525,15 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
         return templateId.toString();
     }
 
+    private static Block vanillaBlock(String templateId) {
+        int colon = templateId.indexOf(':');
+        Identifier id = colon < 0
+                ? Identifier.withDefaultNamespace(templateId)
+                : Identifier.fromNamespaceAndPath(
+                        templateId.substring(0, colon), templateId.substring(colon + 1));
+        return BuiltInRegistries.BLOCK.getValue(id);
+    }
+
     private static String stairTemplate(Block base) {
         if (vanillaStairTemplates == null) {
             Map<Block, String> templates = new LinkedHashMap<>();
@@ -649,9 +658,18 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                 }
                 problems.add("block state properties " + names + " are not representable yet");
             }
-            if (booleanProperty(block.properties(), "forceSolidOn")
-                    || booleanProperty(block.properties(), "forceSolidOff")) {
-                problems.add("forceSolidOn/forceSolidOff is not representable");
+            boolean forceSolidOn = booleanProperty(block.properties(), "forceSolidOn");
+            boolean forceSolidOff = booleanProperty(block.properties(), "forceSolidOff");
+            if (forceSolidOff) {
+                problems.add("forceSolidOff is not representable");
+            } else if (forceSolidOn) {
+                Block templateBlock = template == null ? null : vanillaBlock(template);
+                if (templateBlock == null
+                        || !booleanProperty(templateBlock.properties(), "forceSolidOn")) {
+                    problems.add("forceSolidOn is not representable: chosen vanilla template "
+                            + (template == null ? "(none)" : template)
+                            + " does not enable it");
+                }
             }
             String sound = soundBlockId(state.getSoundType());
             if (sound == null) {

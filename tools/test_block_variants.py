@@ -158,6 +158,123 @@ BAD_C_SOUND_METADATA = {
     "depends": {"fabricloader": ">=0.20.1", "minecraft": "*", "java": ">=25"},
 }
 
+BAD_SOLID_ON_SOURCE = """\
+package dev.ferroloom.fixture.badsolidon;
+
+import net.fabricmc.api.ModInitializer;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.state.BlockBehaviour;
+
+public final class BadSolidOnMod implements ModInitializer {
+    @Override
+    public void onInitialize() {
+        ResourceKey<net.minecraft.world.level.block.Block> key = ResourceKey.create(
+                Registries.BLOCK,
+                Identifier.fromNamespaceAndPath("ferroloom_badsolidon", "solid_slab"));
+        Registry.register(
+                BuiltInRegistries.BLOCK,
+                key,
+                new SlabBlock(BlockBehaviour.Properties.of()
+                        .setId(key)
+                        .strength(2.0F)
+                        .forceSolidOn()));
+    }
+}
+"""
+
+BAD_SOLID_ON_METADATA = {
+    "schemaVersion": 1,
+    "id": "ferroloom_badsolidon",
+    "version": "1.0.0",
+    "name": "Bad forceSolidOn Fixture",
+    "environment": "client",
+    "entrypoints": {"main": ["dev.ferroloom.fixture.badsolidon.BadSolidOnMod"]},
+    "depends": {"fabricloader": ">=0.20.1", "minecraft": "*", "java": ">=25"},
+}
+
+BAD_SOLID_OFF_SOURCE = """\
+package dev.ferroloom.fixture.badsolidoff;
+
+import net.fabricmc.api.ModInitializer;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.block.WallBlock;
+import net.minecraft.world.level.block.state.BlockBehaviour;
+
+public final class BadSolidOffMod implements ModInitializer {
+    @Override
+    public void onInitialize() {
+        ResourceKey<net.minecraft.world.level.block.Block> key = ResourceKey.create(
+                Registries.BLOCK,
+                Identifier.fromNamespaceAndPath("ferroloom_badsolidoff", "non_solid_wall"));
+        Registry.register(
+                BuiltInRegistries.BLOCK,
+                key,
+                new WallBlock(BlockBehaviour.Properties.of()
+                        .setId(key)
+                        .strength(2.0F)
+                        .forceSolidOff()));
+    }
+}
+"""
+
+BAD_SOLID_OFF_METADATA = {
+    "schemaVersion": 1,
+    "id": "ferroloom_badsolidoff",
+    "version": "1.0.0",
+    "name": "Bad forceSolidOff Fixture",
+    "environment": "client",
+    "entrypoints": {"main": ["dev.ferroloom.fixture.badsolidoff.BadSolidOffMod"]},
+    "depends": {"fabricloader": ">=0.20.1", "minecraft": "*", "java": ">=25"},
+}
+
+BAD_SOLID_SIMPLE_SOURCE = """\
+package dev.ferroloom.fixture.badsolidsimple;
+
+import net.fabricmc.api.ModInitializer;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockBehaviour;
+
+public final class BadSolidSimpleMod implements ModInitializer {
+    @Override
+    public void onInitialize() {
+        ResourceKey<Block> key = ResourceKey.create(
+                Registries.BLOCK,
+                Identifier.fromNamespaceAndPath("ferroloom_badsolidsimple", "solid_block"));
+        Registry.register(
+                BuiltInRegistries.BLOCK,
+                key,
+                new Block(BlockBehaviour.Properties.of()
+                        .setId(key)
+                        .strength(2.0F)
+                        .forceSolidOn()));
+    }
+}
+"""
+
+BAD_SOLID_SIMPLE_METADATA = {
+    "schemaVersion": 1,
+    "id": "ferroloom_badsolidsimple",
+    "version": "1.0.0",
+    "name": "Bad forceSolidOn Simple Block Fixture",
+    "environment": "client",
+    "entrypoints": {"main": ["dev.ferroloom.fixture.badsolidsimple.BadSolidSimpleMod"]},
+    "depends": {"fabricloader": ">=0.20.1", "minecraft": "*", "java": ">=25"},
+}
+
 
 def compile_source_jar(
     tmp: Path,
@@ -207,6 +324,47 @@ def compile_bad_light(tmp: Path) -> Path:
         BAD_LIGHT_SOURCE,
         BAD_LIGHT_METADATA,
     )
+
+
+def compile_bad_solid(tmp: Path) -> list[tuple[str, Path, str]]:
+    return [
+        (
+            "forceSolidOn",
+            compile_source_jar(
+                tmp,
+                "bad-solid-on",
+                "dev/ferroloom/fixture/badsolidon",
+                "BadSolidOnMod.java",
+                BAD_SOLID_ON_SOURCE,
+                BAD_SOLID_ON_METADATA,
+            ),
+            "forceSolidOn",
+        ),
+        (
+            "forceSolidOff",
+            compile_source_jar(
+                tmp,
+                "bad-solid-off",
+                "dev/ferroloom/fixture/badsolidoff",
+                "BadSolidOffMod.java",
+                BAD_SOLID_OFF_SOURCE,
+                BAD_SOLID_OFF_METADATA,
+            ),
+            "forceSolidOff",
+        ),
+        (
+            "simple-block-forceSolidOn",
+            compile_source_jar(
+                tmp,
+                "bad-solid-simple",
+                "dev/ferroloom/fixture/badsolidsimple",
+                "BadSolidSimpleMod.java",
+                BAD_SOLID_SIMPLE_SOURCE,
+                BAD_SOLID_SIMPLE_METADATA,
+            ),
+            "forceSolidOn",
+        ),
+    ]
 
 
 HORIZON_PIN = "nightly-2026-12-20-c666da0"
@@ -496,6 +654,12 @@ def main() -> None:
         assert any("plantillas de bloque variante" in reason for reason in analysis.supported), (
             analysis.supported
         )
+        assert any("forceSolidOn coincide" in reason for reason in analysis.supported), (
+            analysis.supported
+        )
+        assert not any("forceSolidOn" in reason for reason in analysis.partial), (
+            analysis.partial
+        )
         assert any("sin comportamiento propio" in reason for reason in analysis.supported), (
             analysis.supported
         )
@@ -547,6 +711,39 @@ def main() -> None:
             bad_light_analysis.blockers,
             bad_light_analysis.partial,
         )
+
+        # forceSolidOn is accepted only when the chosen vanilla template already
+        # enables it (walls/fences/gates in pin c666da0), while forceSolidOff and
+        # unsupported templates must be rejected by both generator and analyzer.
+        for label, bad_solid_jar, expected_flag in compile_bad_solid(tmp):
+            analyzer = analyze_jar(bad_solid_jar)
+            assert analyzer.verdict == "no compatible", (
+                label,
+                analyzer.blockers,
+                analyzer.partial,
+            )
+            assert any(
+                expected_flag in reason for reason in analyzer.blockers
+            ), (label, analyzer.blockers)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                try:
+                    generate_content_mod(
+                        bad_solid_jar,
+                        tmp / f"bad-solid-{label}-out",
+                        game_classpath=game_classpath,
+                    )
+                except RuntimeError as exc:
+                    solid_message = str(exc)
+                else:
+                    raise AssertionError(
+                        f"{label} unexpectedly generated content"
+                    )
+            assert expected_flag in err.getvalue(), (label, err.getvalue())
+            assert "registers content Horizon cannot represent" in solid_message, (
+                label,
+                solid_message,
+            )
 
         def rewrite_jar(source: Path, target: Path, replace: dict[str, bytes]) -> None:
             with zipfile.ZipFile(source) as source_zip, zipfile.ZipFile(

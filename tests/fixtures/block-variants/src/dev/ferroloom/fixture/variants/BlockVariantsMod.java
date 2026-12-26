@@ -51,13 +51,20 @@ public final class BlockVariantsMod implements ModInitializer {
                 Registries.ITEM, Identifier.fromNamespaceAndPath(MOD_ID, path));
     }
 
-    private static BlockBehaviour.Properties properties(ResourceKey<net.minecraft.world.level.block.Block> key) {
-        return BlockBehaviour.Properties.of()
+    private static BlockBehaviour.Properties properties(
+            ResourceKey<net.minecraft.world.level.block.Block> key, boolean forceSolidOn) {
+        BlockBehaviour.Properties properties = BlockBehaviour.Properties.of()
                 .setId(key)
                 .strength(2.0F)
                 .sound(SoundType.WOOD)
                 .mapColor(MapColor.WOOD)
                 .noOcclusion();
+        return forceSolidOn ? properties.forceSolidOn() : properties;
+    }
+
+    private static BlockBehaviour.Properties properties(
+            ResourceKey<net.minecraft.world.level.block.Block> key) {
+        return properties(key, false);
     }
 
     private static void register(String path, net.minecraft.world.level.block.Block block) {
@@ -76,10 +83,10 @@ public final class BlockVariantsMod implements ModInitializer {
         register("test_door", new TestDoor(BlockSetType.OAK, properties(doorKey)));
 
         ResourceKey<net.minecraft.world.level.block.Block> fenceKey = blockKey("test_fence");
-        register("test_fence", new FenceBlock(properties(fenceKey)));
+        register("test_fence", new FenceBlock(properties(fenceKey, true)));
 
         ResourceKey<net.minecraft.world.level.block.Block> gateKey = blockKey("test_fence_gate");
-        register("test_fence_gate", new FenceGateBlock(WoodType.OAK, properties(gateKey)));
+        register("test_fence_gate", new FenceGateBlock(WoodType.OAK, properties(gateKey, true)));
 
         ResourceKey<net.minecraft.world.level.block.Block> stairsKey = blockKey("test_stairs");
         register("test_stairs", new TestStairs(
@@ -89,6 +96,6 @@ public final class BlockVariantsMod implements ModInitializer {
         register("test_slab", new SlabBlock(properties(slabKey)));
 
         ResourceKey<net.minecraft.world.level.block.Block> wallKey = blockKey("test_wall");
-        register("test_wall", new WallBlock(properties(wallKey)));
+        register("test_wall", new WallBlock(properties(wallKey, true)));
     }
 }
