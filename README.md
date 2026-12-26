@@ -104,8 +104,9 @@ En la verificación de 0.2.0 para 26.4.1 se ejecutó
 con launcher home, `HORIZON_HOME` y `XDG_*` aislados: creó la instancia nueva,
 sincronizó los mods 26.4.1, compiló e instaló `native-0342a42-...` y terminó **sin
 abrir la ventana**. El arranque headless con el cliente nativo se verificó aparte en
-un mundo nuevo (ver «Mods probados»); la ruta con ventana (`horizon-launcher play`) no
-se ejecutó.
+un mundo nuevo (ver «Mods probados»). Después se probó **con ventana** en una instancia
+nueva `ferroloom-264` (26.4.1): puente, `/floom`, Craft Infested Blocks, New Slabs,
+Stairs & Walls y `ferroloom_content` (rubí, mineral y varita).
 
 Opciones:
 
@@ -141,29 +142,35 @@ y la varita `ferroloom_content:ruby_wand` también están disponibles.
 
 ## Probar con ventana en una instancia nueva
 
-Las pruebas en juego de 26.4.1 se hicieron en headless. Para probar con ventana, usa
-una **instancia nueva** (el script se niega a reutilizar una existente):
+La ruta con ventana está verificada en `ferroloom-264` (26.4.1) con el puente,
+`/floom`, Craft Infested Blocks, New Slabs, Stairs & Walls y `ferroloom_content`.
+Para repetirla, usa otra **instancia nueva** (el script se niega a reutilizar una
+existente):
 
 ```sh
 cd /home/ender/projects/ferroloom
 
 # Opción A: instalar y abrir la ventana directamente.
-# Cambia ferroloom-264 por un nombre de instancia que no exista ya.
+# Cambia mi-instancia-264 por un nombre de instancia que no exista ya.
 # --mods-dir es opcional; si omites, se prueba solo el mod de ejemplo.
-./tools/install_linux.sh --instance ferroloom-264 --world Mundo264 \
+./tools/install_linux.sh --instance mi-instancia-264 --world Mundo264 \
   --mods-dir /tmp/opencode/fl-26.4.1/mods-2641
 
 # Opción B: instalar sin abrir ventana y arrancar después.
-./tools/install_linux.sh --instance ferroloom-264 --world Mundo264 \
+./tools/install_linux.sh --instance mi-instancia-264 --world Mundo264 \
   --mods-dir /tmp/opencode/fl-26.4.1/mods-2641 --no-launch
 export FERROLOOM_GAME_CLASSPATH="$(cat build/real-api-mod/game-classpath.txt)"
-horizon-launcher play --instance ferroloom-264 --world Mundo264
+horizon-launcher play --instance mi-instancia-264 --world Mundo264
 ```
 
 `/tmp/opencode/fl-26.4.1/mods-2641` contiene los dos jars 26.4.1 probados (Craft
 Infested Blocks y New Slabs); si no está en tu máquina, pasa tu propia carpeta con
-`--mods-dir` o instala un mundo con solo los ejemplos del repo. En el mundo nuevo,
-comprueba en la consola del juego:
+`--mods-dir` o instala un mundo con solo los ejemplos del repo. Para añadir
+`ferroloom_content`, copia `examples/content-mod/build/ferroloom-content.jar` a
+`fabric-mods/` de la instancia y ejecuta
+`python3 tools/sync_content_mods.py --instance-dir <game-dir>` antes de abrirla (el
+script de instalación no lo copia por defecto). En el mundo nuevo, comprueba en la
+consola del juego:
 
 ```text
 /floom hello Ender
@@ -207,18 +214,21 @@ generados con reglas anteriores (`GENERATION_VERSION = 4`) y los regenera.
 Resultados registrados en [`PLAN.md`](PLAN.md) (secciones 25–32, 35 y 36). Los jars de
 terceros **no** están en este repositorio ni se redistribuyen.
 
+- **Probados con ventana en 26.4.1** en la instancia nueva `ferroloom-264`: puente,
+  `/floom`, Craft Infested Blocks, New Slabs, Stairs & Walls y `ferroloom_content`
+  (rubí, mineral y varita). Es una prueba manual de esas funciones; la matriz completa
+  de variantes y los chequeos automáticos se hicieron en headless.
 - **Probados en headless con 26.4.1** en instancias temporales aisladas: Craft Infested
   Blocks `1.0.0` (versión Modrinth `1.0.0+mod`) y New Slabs, Stairs & Walls `2.0.23`
   (versión Modrinth `2.0.23+fabric-26.4`), las dos publicaciones que declaran 26.4.1,
-  además de `ferroloom-example`,
-  `ferroloom_content` y la actualización de un mundo temporal creado en 26.3 con
-  bloques colocados. **Ninguno se probó con ventana en 26.4.1.**
-- **Sin versión para 26.4.1**: Compressed Blocks (`1.0.4` solo está etiquetada para
-  26.4; además su jar declara `version: unspecified` y el generador lo rechaza),
-  Unobtainable Blocks `1.4.0+mc26.3`, Stacked Blocks `26.09.15-26.3-fabric`, Simple
-  Playtime Command `1.1.0+mc26.3` y MoreBricks `2.0.0+26.3`. Sus resultados de 26.3
-  (secciones 25–32 de `PLAN.md`) son históricos y no se presentan como soporte de
-  26.4.1.
+  además de `ferroloom-example`, `ferroloom_content` y la actualización de un mundo
+  temporal creado en 26.3 con bloques colocados.
+- **Sin versión para 26.4.1** (mods de versiones anteriores, no probados en 26.4.1):
+  Compressed Blocks (`1.0.4` solo está etiquetada para 26.4; además su jar declara
+  `version: unspecified` y el generador lo rechaza), Unobtainable Blocks
+  `1.4.0+mc26.3`, Stacked Blocks `26.09.15-26.3-fabric`, Simple Playtime Command
+  `1.1.0+mc26.3` y MoreBricks `2.0.0+26.3`. Sus resultados de 26.3 (secciones 25–32
+  de `PLAN.md`) son históricos y no se presentan como soporte de 26.4.1.
 - **Histórico 26.3** (no repetido en 26.4.1): los mods de contenido de 0.1.0
   (Compressed Blocks 1.0.3, Craft Infested Blocks 1.0.0, Unobtainable Blocks
   1.4.0+mc26.3, Stacked Blocks 26.09.15-26.3-fabric) y Simple Playtime Command
@@ -227,9 +237,9 @@ terceros **no** están en este repositorio ni se redistribuyen.
 
 | Mod | Versión con 26.4.1 | Licencia | Analizador 0.2.0 | Resultado real en 26.4.1 |
 |---|---|---|---|---|
-| Craft Infested Blocks | `1.0.0` (Modrinth `1.0.0+mod`; también declara 26.4.1) | MIT | `compatible` | **Funciona en headless**: 7 recetas y 7 advancements; `/recipe give @s craft_infested_blocks:infested_stone` desbloquea la receta; también en el mundo actualizado desde 26.3 |
-| New Slabs, Stairs & Walls | `2.0.23` (Modrinth `2.0.23+fabric-26.4`) | MIT | `parcial` (entrypoints client/server no ejecutados; 0 bloqueos de contenido) | **Contenido funcional en headless**: 66 bloques, 275 recetas/advancements y 66 loot tables generados; se probaron calcite slab, stairs, wall y cracked nether brick fence/gate: colocación, `[/execute if block]`, rotura y drop correctos. Las 66 variantes y 13 losas dobles completas solo se probaron en 26.3; en 26.4.1 la fixture de variantes (`test_block_variants.py`) verifica en headless losa simple (1 drop) y losa doble (2 drops) |
-| Mods de ejemplo (`ferroloom-example`, `ferroloom_content`) | fuente del repo | GPL-3.0-only | — | **Funciona en headless 26.4.1**: entrypoints, `Welcome, <jugador>!`, `/floom hello Ender` → `Hello, Ender!`, `ferroloom_content` generado y mundo 26.3→26.4.1 con `ruby_ore` colocado que sigue abriendo y conserva los bloques |
+| Craft Infested Blocks | `1.0.0` (Modrinth `1.0.0+mod`; también declara 26.4.1) | MIT | `compatible` | **Funciona con ventana** en `ferroloom-264`; en headless: 7 recetas y 7 advancements, `/recipe give @s craft_infested_blocks:infested_stone` desbloquea la receta; también en el mundo actualizado desde 26.3 |
+| New Slabs, Stairs & Walls | `2.0.23` (Modrinth `2.0.23+fabric-26.4`) | MIT | `parcial` (entrypoints client/server no ejecutados; 0 bloqueos de contenido) | **Funciona con ventana** en `ferroloom-264`; en headless: 66 bloques, 275 recetas/advancements y 66 loot tables generados, y se probaron calcite slab, stairs, wall y cracked nether brick fence/gate con colocación, `[/execute if block]`, rotura y drop correctos. Las 66 variantes y 13 losas dobles completas solo se probaron en 26.3; en 26.4.1 la fixture de variantes (`test_block_variants.py`) verifica en headless losa simple (1 drop) y losa doble (2 drops) |
+| Mods de ejemplo (`ferroloom-example`, `ferroloom_content`) | fuente del repo | GPL-3.0-only | — | **Con ventana** en `ferroloom-264`: `/floom` y `ferroloom_content` (rubí, mineral y varita). En headless: entrypoints, `Welcome, <jugador>!`, `/floom hello Ender` → `Hello, Ender!`, `ferroloom_content` generado y mundo 26.3→26.4.1 con `ruby_ore` colocado que sigue abriendo y conserva los bloques |
 | Compressed Blocks | Sin versión 26.4.1 (`1.0.4` solo 26.4) | CC0-1.0 | — | No probado en juego 26.4.1; `1.0.4` rechazado por `version: unspecified` en el manifiesto generado |
 | Unobtainable Blocks | Sin versión 26.4.1 | MIT | — | Última `1.4.0+mc26.3`; resultados 26.3 históricos |
 | Stacked Blocks | Sin versión 26.4.1 | MIT | — | Última `26.09.15-26.3-fabric`; resultados 26.3 históricos |
@@ -385,11 +395,16 @@ Minecraft 26.4.1 dentro de Horizon (`0342a42`, Fabric Loader 0.20.1, Fabric API
   hace falta.
 - **Minecraft local**: si el adaptador no encuentra Minecraft 26.4.1, revisa las
   variables `FERROLOOM_MINECRAFT_*` indicadas en «Requisitos».
-- **Actualizar desde 0.1.0 o 0.2.0 (26.3)**: copia el runtime nuevo
-  (`tools/install_dev.py`), vuelve a compilar/instalar el mod nativo y ejecuta
-  `tools/sync_content_mods.py`; con `GENERATION_VERSION = 4` los paquetes generados con
-  reglas anteriores se regeneran y el mundo existente debe seguir abriendo (probado con
-  un mundo 26.3 que conserva `ferroloom_content:ruby_ore` y `newwalls:calcite_slab`).
+- **Copia tus mundos antes de actualizar**: 0.2.0 es para Minecraft 26.4.1 y ya no para
+  26.3. Un mundo temporal creado en 26.3 abrió conservando bloques colocados, pero haz
+  una copia de seguridad de la instancia o de `saves/` antes de abrir tus mundos reales.
+- **Actualizar desde 0.1.0 (26.3) o una build previa de 0.2.0 para 26.3**: copia el
+  runtime nuevo (`tools/install_dev.py`), vuelve a compilar/instalar el mod nativo y
+  ejecuta `tools/sync_content_mods.py`; con `GENERATION_VERSION = 4` los paquetes
+  generados con reglas anteriores se regeneran y el mundo existente debe seguir abriendo
+  (probado con un mundo 26.3 que conserva `ferroloom_content:ruby_ore` y
+  `newwalls:calcite_slab`). Repasa también qué mods de antes no tienen versión 26.4.1
+  en «Mods probados».
 
 ## Desarrollo, pruebas y licencia
 

@@ -220,7 +220,10 @@ Notas:
 
 ## Prueba con ventana en una instancia nueva
 
-Usa un nombre de instancia que no exista (no reutilices instancias con mundos reales):
+La ruta con ventana se verificó en la instancia nueva `ferroloom-264` (26.4.1) con el
+puente, `/floom`, Craft Infested Blocks, New Slabs, Stairs & Walls y
+`ferroloom_content` (rubí, mineral y varita). Usa un nombre de instancia que no exista
+para repetirla (no reutilices instancias con mundos reales):
 
 ```sh
 ./tools/install_linux.sh --instance ferroloom-264 --world Mundo264 \

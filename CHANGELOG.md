@@ -2,64 +2,12 @@
 
 Todos los cambios relevantes de FerroLoom se registran en este archivo.
 
-## [Unreleased]
-
-### Cambiado
-
-- **Minecraft 26.4.1 con Horizon `0342a42`** (`nightly-2026-12-25-0342a42`, commit
-  `0342a42bd8279d6d5ba4b06ef6f3271b797f5667`): `horizon-mod.toml`, SDK de Cargo y
-  workflows actualizados; Fabric API fijada a `0.170.1+26.4.1` (SHA-256
-  `f12968c58ba86ada3840f3cab59db7e695974498b7aa85f7b8c759201a1f977b`); Fabric Loader
-  sigue en `0.20.1` y Java en 25.
-- **Adaptador de APIs reales**: sonidos de bloque mediante `BlockSoundSet`/
-  `BlockSoundSets` (mismo conjunto del bloque vanilla, nunca se sustituye el sonido en
-  silencio; `noSound` o conjuntos no representables se omiten con aviso), plantilla de
-  puerta por identidad de `BlockSetType`, constructor de 8 argumentos de `ServerLevel`
-  en `JavaItemContext` y fallback explícito para el registro data-driven
-  `DISPENSE_BEHAVIOR`.
-- **Generador y sincronización**: `GENERATION_VERSION = 4` regenera los `.hmod`
-  anteriores; el analizador acepta `BlockItemId` y el generador rechaza bloques con
-  `noSound` sin inventar un sonido; la fixture de variantes cubre losa simple/doble en
-  mundo headless 26.4.1.
-- **Instalador (`tools/install_linux.sh`)**: pin `0342a42`/26.4.1, prefijo nativo
-  `native-0342a42-*`, aviso previo a `horizon-launcher prepare` indicando que puede
-  descargar de Mojang recursos de Minecraft 26.4.1, y nueva opción `--no-launch` para
-  instalar y verificar sin abrir ventana imprimiendo el comando de arranque con
-  `FERROLOOM_GAME_CLASSPATH`.
-
-### Corregido
-
-- `tools/install_linux.sh` comprueba `.installed` directamente en lugar de barrer todas
-  las versiones instaladas con `versions --installed`, evitando fallos durante la
-  instalación (commit aparte `547fc89`).
-
-### Pruebas
-
-- Suiten completa: 16 scripts `tools/test_*.py` con clases/recursos de 26.4.1, 47 tests
-  Rust, `cargo fmt`, `clippy`, `cargo horizon-mod check/build/check <hmod>` con
-  `cargo-horizon-mod` del pin `0342a42`.
-- Juego headless 26.4.1 en instancia temporal nueva: bridge, `/floom hello`, recetas de
-  Craft Infested Blocks y 5 bloques variantes de New Slabs (colocación, rotura, drop);
-  mundo temporal creado en 26.3 actualizado sin perder bloques colocados.
-- Instalador probado en entorno aislado con `--no-launch` y aviso de descarga de
-  Minecraft verificado antes de `prepare`. **No se ejecutó la ruta con ventana ni la
-  rama `--headless` del instalador.** Resultados y comandos para probar con ventana en
-  `PLAN.md` §36 y `README.md`.
-
-### Notas de compatibilidad
-
-- La versión pública sigue siendo `0.2.0`; no se creó release, etiqueta ni push.
-- Mods probados con versión 26.4.1: Craft Infested Blocks `1.0.0` (Modrinth
-  `1.0.0+mod`) y New Slabs, Stairs & Walls `2.0.23` (Modrinth `2.0.23+fabric-26.4`).
-  Compressed Blocks (`1.0.4` solo 26.4 y rechazado
-  por `version: unspecified`), Unobtainable Blocks, Stacked Blocks, Simple Playtime
-  Command y MoreBricks no tienen versión 26.4.1 y no se probaron en 26.4.1.
-
 ## [0.2.0] - 2026-12-26
 
-Versión sin funciones nuevas respecto a `master` en el momento de la release: recoge
-el contexto de jugador en comandos y las variantes de bloque vanilla ya integrados en
-0.2, actualiza la documentación y prepara los manifiestos.
+FerroLoom 0.2.0 es la versión para **Minecraft 26.4.1** con Horizon `0342a42`
+(`nightly-2026-12-25-0342a42`, commit
+`0342a42bd8279d6d5ba4b06ef6f3271b797f5667`). El mod nativo, el bridge, el análisis y
+el generador están fijados a 26.4.1; **0.2.0 ya no soporta Minecraft 26.3**.
 
 ### Añadido
 
@@ -68,14 +16,14 @@ el contexto de jugador en comandos y las variantes de bloque vanilla ya integrad
   jugador efectivo, su UUID, nombre, nivel de permiso propio y `minecraft:play_time`
   en ticks. El bridge construye un `CommandSourceStack` con `PermissionSet` real y un
   `ContextPlayer`/`ContextStatsCounter` mínimos; el analizador reconoce este
-  subconjunto y Simple Playtime Command 1.1.0+mc26.3 pasa a `compatible`.
+  subconjunto.
 - **Plantillas de bloques variantes vanilla**: `DoorBlock`, `FenceBlock`,
   `FenceGateBlock`, `StairBlock`, `SlabBlock` y `WallBlock` se generan usando la
   plantilla vanilla equivalente (`BlockSetType`/`WoodType` cuando aplica), con
   subclases neutras de plantilla y `BlockItem` admitidas. `Item` propio solo admite
   sobrescribir `use(Level, Player, InteractionHand)`.
 - **`forceSolidOn` heredado de la plantilla**: se acepta cuando la plantilla vanilla
-  elegida ya activa esa propiedad en el pin `c666da0` (muros, vallas, puertas de valla
+  elegida ya activa esa propiedad en el pin `0342a42` (muros, vallas, puertas de valla
   y `minecraft:oak_fence`); `forceSolidOff` y los casos sin coincidencia se rechazan.
 - **Normalización de loot tables legacy** antes de instalar: `condition` → `type`,
   `functions` → `modifier`, `function` → `type`, `block_state_property` →
@@ -88,11 +36,27 @@ el contexto de jugador en comandos y las variantes de bloque vanilla ya integrad
 
 ### Cambiado
 
+- **Minecraft 26.4.1 con Horizon `0342a42`**: `horizon-mod.toml`, SDK de Cargo,
+  `tools/install_linux.sh`, CI y release actualizados a
+  `nightly-2026-12-25-0342a42`; Fabric API fijada a `0.170.1+26.4.1` (SHA-256
+  `f12968c58ba86ada3840f3cab59db7e695974498b7aa85f7b8c759201a1f977b`); Fabric Loader
+  sigue en `0.20.1` y Java en 25.
+- **Adaptador de APIs reales**: sonidos de bloque mediante `BlockSoundSet`/
+  `BlockSoundSets` (mismo conjunto del bloque vanilla, nunca se sustituye el sonido en
+  silencio; `noSound` o conjuntos no representables se omiten con aviso), plantilla de
+  puerta por identidad de `BlockSetType`, constructor de 8 argumentos de `ServerLevel`
+  en `JavaItemContext` y fallback explícito para el registro data-driven
+  `DISPENSE_BEHAVIOR`.
+- **Generador y sincronización**: `GENERATION_VERSION = 4` regenera los `.hmod`
+  anteriores; el analizador acepta `BlockItemId` y admite los objetivos 26.4.1; el
+  generador rechaza bloques con `noSound` sin inventar un sonido.
+- **Instalador (`tools/install_linux.sh`)**: pin `0342a42`/26.4.1, prefijo nativo
+  `native-0342a42-*`, aviso previo a `horizon-launcher prepare` indicando que puede
+  descargar de Mojang recursos de Minecraft 26.4.1, y nueva opción `--no-launch` para
+  instalar y verificar sin abrir ventana imprimiendo cómo exportar
+  `FERROLOOM_GAME_CLASSPATH` y el comando `horizon-launcher play`.
 - **Versión 0.2.0** en `horizon-mod.toml`, `Cargo.toml`/`Cargo.lock`,
   `BRIDGE_VERSION`, script de instalación y documentación.
-- `tools/sync_content_mods.py` usa `GENERATION_VERSION = 3`: los paquetes generados
-  con reglas anteriores se regeneran antes de confiar en ellos; un reemplazo fallido
-  conserva el paquete, estado y línea de activación anteriores.
 - El análisis de `fabric.mod.json` tolera los saltos de línea literales que acepta
   Fabric Loader (`tools/fabric_json.py`), sin relajar la validación de recursos.
 - El analizador deja de marcar como bloqueos falsos positivos confirmados
@@ -103,12 +67,14 @@ el contexto de jugador en comandos y las variantes de bloque vanilla ya integrad
   el manifiesto Horizon y el resto de recursos/contenido en `c` se rechaza.
 - La búsqueda de plantilla de escalera usa solo bloques vanilla y las pestañas
   creativas resuelven `Block.asItem()` para los `BlockItem` registrados.
-- README actualizado para 0.2: mods probados separando lo comprobado con ventana de lo
-  comprobado sin ventana, alcance y límites; `docs/development.md` y
-  `THIRD_PARTY_NOTICES.md` puestos al día.
+- README, `PLAN.md`, `docs/development.md` y `THIRD_PARTY_NOTICES.md` actualizados
+  para 26.4.1, con los resultados de pruebas con ventana y headless separados.
 
 ### Corregido
 
+- `tools/install_linux.sh` comprueba `.installed` directamente en lugar de barrer todas
+  las versiones instaladas con `versions --installed`, evitando fallos y descargas
+  inesperadas durante la instalación.
 - `tools/install_linux.sh` instala `ferroloom.hmod` en `horizon-native-mods/` de la
   instancia, activa `mod.ferroloom:true` en `horizon-mods.txt` y compila la versión
   nativa con `horizon-launcher native-build --instance`, de modo que
@@ -124,12 +90,43 @@ el contexto de jugador en comandos y las variantes de bloque vanilla ya integrad
 - El descargador de librerías JVM reintenta fallos transitorios 429/5xx respetando
   `Retry-After`.
 
-### Notas de compatibilidad
+### Pruebas
+
+- Suite completa: 16 scripts `tools/test_*.py` con clases/recursos de 26.4.1, 47 tests
+  Rust, `cargo fmt`, `clippy`, `cargo horizon-mod check/build/check <hmod>` con
+  `cargo-horizon-mod` del pin `0342a42`.
+- Juego headless 26.4.1 en instancia temporal nueva: bridge, `/floom hello`, recetas de
+  Craft Infested Blocks y 5 bloques variantes de New Slabs (colocación, rotura, drop);
+  la fixture de variantes verifica losa simple y doble. Mundo temporal creado en 26.3
+  actualizado sin perder bloques colocados.
+- **Con ventana en 26.4.1** en la instancia nueva `ferroloom-264`: puente, `/floom`,
+  Craft Infested Blocks, New Slabs, Stairs & Walls y `ferroloom_content` (rubí,
+  mineral y varita).
+- Instalador probado en entorno aislado con `--no-launch` y aviso de descarga de
+  Minecraft verificado antes de `prepare`. La rama `--headless` del instalador no se
+  ejecutó en esta ronda; la verificación headless se hizo con el cliente nativo
+  directo y la fixture de variantes.
+
+### Notas de compatibilidad y actualización
 
 - Los bridges v2–v5 siguen recibiendo `command_request` sin contexto; el bridge 0.2.0
   anuncia protocolo 6.
-- Se mantiene el pin de Horizon `nightly-2026-12-20-c666da0` (Minecraft 26.3, commit
-  `c666da0`), Fabric Loader 0.20.1 y Fabric API 0.170.0+26.3.
+- **Copia tus mundos antes de actualizar.** Un mundo temporal creado en 26.3 abrió con
+  0.2.0/26.4.1 conservando bloques colocados (`ferroloom_content:ruby_ore`,
+  `newwalls:calcite_slab` y `minecraft:oak_planks`), pero los mundos reales pueden
+  tener contenido o mods no probados: haz una copia de seguridad de la instancia o de
+  `saves/` antes de abrirla con 0.2.0. Los paquetes `.hmod` generados con reglas
+  anteriores se regeneran (`GENERATION_VERSION = 4`).
+- **Mods de versiones anteriores sin versión compatible con 26.4.1** (no probados en
+  juego 26.4.1): Compressed Blocks (`1.0.4` solo declara 26.4 y el generador lo
+  rechaza por `version: "unspecified"`; `1.0.3` es de 26.3), Unobtainable Blocks
+  `1.4.0+mc26.3`, Stacked Blocks `26.09.15-26.3-fabric`, Simple Playtime Command
+  `1.1.0+mc26.3` y MoreBricks `2.0.0+26.3`. Log Cleaner tampoco declara 26.4.1 y no
+  se reprobó.
+- Solo se probaron con 26.4.1 Craft Infested Blocks `1.0.0` (Modrinth `1.0.0+mod`) y
+  New Slabs, Stairs & Walls `2.0.23` (Modrinth `2.0.23+fabric-26.4`), además de los
+  ejemplos del repo (`ferroloom-example` y `ferroloom_content`). Los resultados de
+  26.3 de los mods anteriores quedan en `PLAN.md` como históricos.
 
 ## [0.1.0] - 2026-12-24
 

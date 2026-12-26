@@ -137,9 +137,9 @@ documentación; no están en el repositorio ni en el historial de git.
 | Mod | Versión | Licencia | Resultado con FerroLoom |
 |---|---|---|---|
 | Compressed Blocks | 1.0.3 (26.3); 1.0.4 solo 26.4 | CC0-1.0 | 26.3: ítems y recetas funcionan; 26.4.1: sin versión declarada; 1.0.4 rechazado por `version: unspecified` |
-| Craft Infested Blocks | 1.0.0 (Modrinth 1.0.0+mod; también declara 26.4.1) | MIT | 26.4.1 headless: 7 recetas y advancements; `/recipe give` desbloquea |
+| Craft Infested Blocks | 1.0.0 (Modrinth 1.0.0+mod; también declara 26.4.1) | MIT | 26.4.1: con ventana en `ferroloom-264`; en headless: 7 recetas y advancements, `/recipe give` desbloquea |
 | Simple Playtime Command | 1.1.0+mc26.3 | MIT | Sin versión 26.4.1; 26.3: headless `/playtime` funciona con contexto de jugador |
 | Unobtainable Blocks | 1.4.0+mc26.3 | MIT | Sin versión 26.4.1; 26.3: 7 `BlockItem` de bloques vanilla colocan |
 | Stacked Blocks | 26.09.15-26.3-fabric | MIT | Sin versión 26.4.1; 26.3: parcial (dos archivos del namespace `minecraft` omitidos) |
-| New Slabs, Stairs & Walls | 2.0.23 (Modrinth 2.0.23+fabric-26.4) | MIT | 26.4.1 headless: parcial (entrypoints client/server); 5 bloques variantes colocados/rotos con drops; 66 bloques generados |
+| New Slabs, Stairs & Walls | 2.0.23 (Modrinth 2.0.23+fabric-26.4) | MIT | 26.4.1: con ventana en `ferroloom-264`; en headless: parcial (entrypoints client/server), 5 bloques variantes colocados/rotos con drops, 66 bloques generados |
 | MoreBricks | 2.0.0+26.3 | MIT | Sin versión 26.4.1; 26.3: parcial, 12 bloques y 45 recetas |
