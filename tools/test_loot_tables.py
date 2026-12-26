@@ -58,7 +58,6 @@ def expect_error(document: dict, needle: str) -> None:
     else:
         raise AssertionError(f"loot table unexpectedly accepted: {document}")
     assert needle in message, message
-    assert "not evaluated by Horizon" in message or "refusing" in message, message
 
 
 def main() -> None:
@@ -66,19 +65,18 @@ def main() -> None:
         legacy_slab_table(), label="example/loot_table/blocks/slab.json"
     )
     pool = normalized["pools"][0]
-    assert pool["conditions"] == [{"type": "minecraft:survives_explosion"}], pool
+    assert pool["condition"] == {"type": "minecraft:survives_explosion"}, pool
+    assert "conditions" not in pool, pool
     entry = pool["entries"][0]
     assert "functions" not in entry, entry
     modifiers = entry["modifier"]
     assert modifiers[0] == {
         "type": "minecraft:set_count",
-        "conditions": [
-            {
-                "type": "minecraft:block_state_property",
-                "block": "example:slab",
-                "properties": {"type": "double"},
-            }
-        ],
+        "condition": {
+            "type": "minecraft:block_state_property",
+            "block": "example:slab",
+            "properties": {"type": "double"},
+        },
         "count": 2.0,
         "add": False,
     }, modifiers[0]
@@ -89,7 +87,7 @@ def main() -> None:
         "type": "minecraft:block",
         "pools": [
             {
-                "conditions": [{"type": "minecraft:survives_explosion"}],
+                "condition": {"type": "minecraft:survives_explosion"},
                 "entries": [{"type": "minecraft:item", "name": "example:block"}],
             }
         ],
@@ -131,8 +129,8 @@ def main() -> None:
     }
     silk_normalized, silk_changes = normalize_loot_table(silk)
     silk_condition = silk_normalized["pools"][0]["entries"][0]["modifier"][0][
-        "conditions"
-    ][0]
+        "condition"
+    ]
     assert silk_condition == {
         "type": "minecraft:match_tool",
         "predicate": {
@@ -262,9 +260,209 @@ def main() -> None:
     normalized_file = json.loads(
         files["data/example/loot_table/blocks/slab.json"].decode("utf-8")
     )
-    assert normalized_file["pools"][0]["conditions"] == [
-        {"type": "minecraft:survives_explosion"}
-    ], normalized_file
+    assert normalized_file["pools"][0]["condition"] == {
+        "type": "minecraft:survives_explosion"
+    }, normalized_file
+
+    # Multiple plural conditions become one all_of in the singular condition
+    # field that both Horizon loot evaluators read.
+    multi = normalize_loot_table(
+        {
+            "pools": [
+                {
+                    "conditions": [
+                        {"condition": "minecraft:survives_explosion"},
+                        {"condition": "minecraft:random_chance", "chance": 1.0},
+                    ],
+                    "entries": [{"type": "minecraft:item", "name": "example:block"}],
+                }
+            ]
+        }
+    )[0]
+    assert multi["pools"][0]["condition"] == {
+        "type": "minecraft:all_of",
+        "terms": [
+            {"type": "minecraft:survives_explosion"},
+            {"type": "minecraft:random_chance", "chance": 1.0},
+        ],
+    }, multi
+
+    # Legacy nested loot_table entry uses `name`; Horizon reads `value`.
+    nested = normalize_loot_table(
+        {
+            "pools": [
+                {
+                    "entries": [
+                        {"type": "minecraft:loot_table", "name": "example:other"}
+                    ]
+                }
+            ]
+        }
+    )[0]
+    nested_entry = nested["pools"][0]["entries"][0]
+    assert nested_entry == {
+        "type": "minecraft:loot_table",
+        "value": "example:other",
+    }, nested_entry
+    expect_error(
+        {
+            "pools": [
+                {
+                    "entries": [
+                        {
+                            "type": "minecraft:loot_table",
+                            "name": "example:one",
+                            "value": "example:two",
+                        }
+                    ]
+                }
+            ]
+        },
+        "conflicting name and value",
+    )
+    expect_error(
+        {"pools": [{"entries": [{"type": "minecraft:loot_table"}]}]},
+        "neither value nor legacy name",
+    )
+
+    # Entries nested inside set_contents must receive the same normalization.
+    set_contents = normalize_loot_table(
+        {
+            "pools": [
+                {
+                    "entries": [
+                        {
+                            "type": "minecraft:item",
+                            "name": "example:chest",
+                            "functions": [
+                                {
+                                    "function": "minecraft:set_contents",
+                                    "component": "minecraft:container",
+                                    "entries": [
+                                        {
+                                            "type": "minecraft:item",
+                                            "name": "example:item",
+                                            "functions": [
+                                                {
+                                                    "function": "minecraft:set_count",
+                                                    "count": 2,
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ]
+                }
+            ]
+        }
+    )[0]
+    nested_modifier = set_contents["pools"][0]["entries"][0]["modifier"][0][
+        "entries"
+    ][0]["modifier"][0]
+    assert nested_modifier == {
+        "type": "minecraft:set_count",
+        "count": 2,
+    }, nested_modifier
+
+    # Named modifier references to copied item_modifier files are inlined so
+    # Horizon's block-drop evaluator applies them; unresolved refs are refused.
+    modifier_files = {
+        "data/example/item_modifiers/double_count.json": json.dumps(
+            {"function": "minecraft:set_count", "count": 2}
+        ).encode("utf-8"),
+        "data/example/loot_table/blocks/reference.json": json.dumps(
+            {
+                "pools": [
+                    {
+                        "entries": [
+                            {
+                                "type": "minecraft:item",
+                                "name": "example:block",
+                                "modifier": "example:double_count",
+                            }
+                        ]
+                    }
+                ]
+            }
+        ).encode("utf-8"),
+    }
+    modifier_changes = normalize_copied_loot_tables(
+        modifier_files, mod_id="example"
+    )
+    assert modifier_changes, modifier_changes
+    assert "data/example/item_modifier/double_count.json" in modifier_files, (
+        modifier_files
+    )
+    referenced = json.loads(
+        modifier_files["data/example/loot_table/blocks/reference.json"].decode("utf-8")
+    )
+    assert referenced["pools"][0]["entries"][0]["modifier"] == {
+        "type": "minecraft:set_count",
+        "count": 2,
+    }, referenced
+    missing_modifier = {
+        "data/example/loot_table/blocks/reference.json": json.dumps(
+            {
+                "pools": [
+                    {
+                        "entries": [
+                            {
+                                "type": "minecraft:item",
+                                "name": "example:block",
+                                "modifier": "example:missing",
+                            }
+                        ]
+                    }
+                ]
+            }
+        ).encode("utf-8")
+    }
+    try:
+        normalize_copied_loot_tables(missing_modifier, mod_id="example")
+    except LootTableError as exc:
+        assert "example:missing" in str(exc), str(exc)
+    else:
+        raise AssertionError("unresolved named modifier unexpectedly accepted")
+    expect_error(
+        {
+            "pools": [
+                {
+                    "entries": [
+                        {
+                            "type": "minecraft:item",
+                            "name": "example:block",
+                            "modifier": 5,
+                        }
+                    ]
+                }
+            ]
+        },
+        "modifier must be",
+    )
+
+    # Plural and singular loot-table directory names collide rather than one
+    # silently overwriting the other (analysis and generation share this rule).
+    colliding = {
+        "data/example/loot_table/blocks/same.json": b'{"pools":[]}',
+        "data/example/loot_tables/blocks/same.json": b'{"pools":[]}',
+    }
+    try:
+        normalize_copied_loot_tables(colliding, mod_id="example")
+    except LootTableError as exc:
+        assert "collides" in str(exc), str(exc)
+    else:
+        raise AssertionError("colliding loot table paths unexpectedly accepted")
+
+    # A namespace itself named loot_tables must survive the directory rename.
+    namespaced = {
+        "data/loot_tables/loot_tables/blocks/only.json": b'{"pools":[]}'
+    }
+    normalize_copied_loot_tables(namespaced, mod_id="loot_tables")
+    assert "data/loot_tables/loot_table/blocks/only.json" in namespaced, namespaced
+    assert "data/loot_tables/loot_tables/blocks/only.json" not in namespaced
+    assert "data/loot_table/loot_tables/blocks/only.json" not in namespaced
 
     print("Loot table compatibility test passed.")
 

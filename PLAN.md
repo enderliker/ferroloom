@@ -4572,7 +4572,8 @@ Horizon no evalúa dos formas antiguas del jar:
   `predicates.minecraft:enchantments`/`enchantments`/cadena o lo conserva si ya es un
   predicado con nombre. Cualquier condición, función o entrada no soportada se
   rechaza con mensaje explícito en generador y analizador (ver `tools/loot_tables.py`
-  y `test_loot_tables.py`). NewWalls generó 105 constructos legacy traducidos; sus 66
+  y `test_loot_tables.py`). NewWalls generó 171 constructos legacy traducidos
+  (incluidas las condiciones plurales convertidas a `condition` singular); sus 66
   loot tables quedaron normalizadas en el `.hmod`.
 
 Descartados antes de ejecutar por reglas de representabilidad: `gimme-some-block-variants`
@@ -4592,3 +4593,38 @@ y Universal Wood (Mixins, block entities y lógica propia).
   `ferroloom/bridge`, `sync_content_mods.py` con 5 mods sin cambios, 2 omitidos y 0
   fallos; los 68 ficheros de `saves/` conservaron el mismo SHA-256 antes y después y
   no se tocaron logs, opciones ni historial.
+
+
+### 31.6 Correcciones tras la revisión de CodeRabbit del PR #2
+
+- **`c` en el puente/generador**: `modNamespaces` vuelve a incluir `c` para recolectar
+  contenido y registros no soportados en ese namespace; el generador ya no lo declara
+  en `namespaces` del manifiesto, copia solo `data/c/tags/` y rechaza el resto de
+  recursos/contenido en `c` con mensaje claro. El analizador aplica la misma regla.
+- **Métodos auxiliares de `Item.use`**: el adaptador y el analizador dejan de tratar
+  métodos `private`/`static`/sintéticos (incluidos lambdas del compilador) como
+  overrides no representables; los hooks reales sobrescritos siguen rechazándose.
+- **Luz variable por estado**: el adaptador compara la emisión de luz de todos los
+  estados del bloque; si difiere del estado por defecto, omite el bloque con aviso.
+- **Parser de clases truncadas**: las lecturas fuera de rango del class file lanzan
+  `AnalysisError` y se registran como bloqueo de clase inválida, sin traza Python.
+- **Colisiones y namespace en loot tables**: las rutas `loot_tables/` e
+  `item_modifiers/` se traducen reemplazando solo el segmento de directorio (se
+  conserva un namespace llamado `loot_tables`); generador y analizador rechazan
+  colisiones entre ruta singular y plural.
+- **Loot tables anidadas y modificadores**: se normalizan entradas dentro de
+  `set_contents`, se traduce `loot_table.name` → `value` con validación, las
+  condiciones plurales se convierten a `condition` singular (con `all_of` si son
+  varias) y las referencias de modificador con nombre se resuelven desde los
+  `item_modifier` copiados inlineando su definición; las referencias sin definición
+  se rechazan. La prueba de juego confirmó que el motor de drops de bloques ya
+  evaluaba las condiciones plurales, pero la forma singular es equivalente y cubre
+  también al motor de loot del mundo.
+- **Sync**: se añadió `generator_version` al estado de paquetes generados para
+  regenerar artefactos de reglas anteriores; si el artefacto antiguo no supera las
+  reglas actuales se deja de activar. Un fallo de generación de un reemplazo con el
+  mismo mod id y otro nombre de fichero ya no elimina el paquete/anterior estado por
+  la pasada de limpieza.
+- Pruebas añadidas en `test_mod_analysis.py`, `test_block_variants.py`,
+  `test_loot_tables.py` y `test_sync_content_mods.py`; toda la suite Python (16
+  scripts), `ci_python_tests.py`, Rust (47 tests), `cargo fmt --check` y clippy pasan.

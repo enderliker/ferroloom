@@ -132,11 +132,19 @@ def _copy_mod_files(jar: zipfile.ZipFile, namespaces: set[str], files: dict[str,
         if len(parts) < 3:
             continue
         namespace, rest = parts[1], parts[2]
-        if namespace in namespaces:
+        if namespace == "c":
+            if name.startswith("data/") and rest.startswith("tags/"):
+                files[name] = jar.read(name)
+            else:
+                raise RuntimeError(
+                    f"resource {name} uses reserved namespace c; Horizon only allows "
+                    "convention tags under data/c/tags/"
+                )
+        elif namespace in namespaces:
             files[name] = jar.read(name)
         elif (
             name.startswith("data/")
-            and namespace in ("minecraft", "c")
+            and namespace == "minecraft"
             and rest.startswith("tags/")
         ):
             files[name] = jar.read(name)
@@ -322,9 +330,28 @@ def generate_content_mod(
 
     namespaces = set(mod_report.get("namespaces", [metadata["id"]]))
     namespaces.add(metadata["id"])
-    extra_namespaces = sorted(ns for ns in namespaces if ns != metadata["id"])
+    # "c" is used for content collection/validation (including unsupported
+    # registrations) but must never be claimed as an owned manifest namespace.
+    extra_namespaces = sorted(
+        ns for ns in namespaces if ns not in (metadata["id"], "c")
+    )
 
     content_report = mod_report.get("content", {})
+    reserved_content: list[str] = []
+    for kind in ("items", "blocks"):
+        for entry in content_report.get(kind) or []:
+            entry_id = entry.get("id") if isinstance(entry, dict) else None
+            if isinstance(entry_id, str) and entry_id.startswith("c:"):
+                reserved_content.append(entry_id)
+    for tab in content_report.get("creativeTabs") or []:
+        tab_id = tab.get("id") if isinstance(tab, dict) else None
+        if isinstance(tab_id, str) and tab_id.startswith("c:"):
+            reserved_content.append(tab_id)
+    if reserved_content:
+        raise RuntimeError(
+            f"mod {metadata['id']} registers content in reserved namespace c "
+            f"({', '.join(sorted(reserved_content))}); Horizon only allows c tags"
+        )
     content_warnings = list(content_report.get("warnings") or [])
     for block in content_report.get("blocks", []):
         for warning in block.get("warnings") or []:

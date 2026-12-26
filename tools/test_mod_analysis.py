@@ -503,6 +503,184 @@ public final class ExtraItem extends Item {
         assert bad_item.verdict == "no compatible", (bad_item.blockers, bad_item.partial)
         assert any("métodos no representables" in reason and "getBurnTime" in reason for reason in bad_item.blockers), bad_item.blockers
 
+        # A supported use override may use private/static helpers and lambda
+        # bodies; only real Item hook overrides are rejected.
+        helper_item_source = """\
+package dev.ferroloom.fixture.analysis;
+
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.level.Level;
+
+public final class HelperItem extends Item {
+    public HelperItem(Item.Properties properties) {
+        super(properties);
+    }
+
+    @Override
+    public InteractionResult use(Level level, Player player, InteractionHand hand) {
+        String message = helper();
+        java.util.function.Supplier<String> suffix = () -> message + staticHelper();
+        return suffix.get().isEmpty() ? InteractionResult.PASS : InteractionResult.SUCCESS;
+    }
+
+    private String helper() {
+        return "ok";
+    }
+
+    private static String staticHelper() {
+        return "";
+    }
+}
+"""
+        helper_jar = compile_jar(
+            tmp / "helper-item",
+            {
+                "dev/ferroloom/fixture/analysis/SimpleAnalysisMod.java": SIMPLE_SOURCE.replace(
+                    "__MARKER__", str(tmp / "helper-marker.txt")
+                ),
+                "dev/ferroloom/fixture/analysis/HelperItem.java": helper_item_source,
+            },
+            metadata,
+            resources,
+        )
+        helper_analysis = analyze_jar(helper_jar)
+        assert helper_analysis.verdict == "compatible", (
+            helper_analysis.blockers,
+            helper_analysis.partial,
+        )
+
+        # Truncated class bodies become invalid-class blockers, not tracebacks.
+        truncated_jar = tmp / "truncated-class.jar"
+        raw_header = bytes.fromhex("cafebabe0000003d00010000000000000000")
+        with zipfile.ZipFile(simple_jar) as source, zipfile.ZipFile(
+            truncated_jar, "w"
+        ) as target:
+            for item in source.infolist():
+                data = source.read(item.filename)
+                if item.filename == "dev/ferroloom/fixture/analysis/SimpleAnalysisMod.class":
+                    data = raw_header
+                target.writestr(item, data)
+        truncated_analysis = analyze_jar(truncated_jar)
+        assert truncated_analysis.verdict == "no compatible", (
+            truncated_analysis.blockers,
+            truncated_analysis.partial,
+        )
+        assert any(
+            "clase inválida" in reason and "truncated" in reason
+            for reason in truncated_analysis.blockers
+        ), truncated_analysis.blockers
+
+        # Convention tags under data/c/tags are accepted; other resources in
+        # the reserved c namespace are rejected clearly.
+        c_tag_metadata = dict(metadata)
+        c_tag_metadata["id"] = "ferroloom_analysis_ctag"
+        c_tag_jar = compile_jar(
+            tmp / "ctag",
+            {
+                "dev/ferroloom/fixture/analysis/SimpleAnalysisMod.java": SIMPLE_SOURCE.replace(
+                    "__MARKER__", str(tmp / "ctag-marker.txt")
+                )
+            },
+            c_tag_metadata,
+            {
+                "data/c/tags/block/fences.json": json.dumps(
+                    {"replace": False, "values": ["minecraft:oak_fence"]}
+                )
+            },
+        )
+        c_tag_analysis = analyze_jar(c_tag_jar)
+        assert c_tag_analysis.verdict == "compatible", (
+            c_tag_analysis.blockers,
+            c_tag_analysis.partial,
+        )
+        c_bad_metadata = dict(c_tag_metadata)
+        c_bad_metadata["id"] = "ferroloom_analysis_cbad"
+        c_bad_jar = compile_jar(
+            tmp / "cbad",
+            {
+                "dev/ferroloom/fixture/analysis/SimpleAnalysisMod.java": SIMPLE_SOURCE.replace(
+                    "__MARKER__", str(tmp / "cbad-marker.txt")
+                )
+            },
+            c_bad_metadata,
+            {"data/c/recipe/example.json": json.dumps({"type": "minecraft:crafting_shapeless"})},
+        )
+        c_bad_analysis = analyze_jar(c_bad_jar)
+        assert c_bad_analysis.verdict == "no compatible", (
+            c_bad_analysis.blockers,
+            c_bad_analysis.partial,
+        )
+        assert any(
+            "reservado c" in reason for reason in c_bad_analysis.blockers
+        ), c_bad_analysis.blockers
+
+        # Colliding legacy/current loot-table paths are blockers just like in
+        # the generator.
+        collision_metadata = dict(metadata)
+        collision_metadata["id"] = "ferroloom_analysis_loot_collision"
+        collision_jar = compile_jar(
+            tmp / "loot-collision",
+            {
+                "dev/ferroloom/fixture/analysis/SimpleAnalysisMod.java": SIMPLE_SOURCE.replace(
+                    "__MARKER__", str(tmp / "collision-marker.txt")
+                )
+            },
+            collision_metadata,
+            {
+                "data/ferroloom_analysis/loot_table/blocks/simple.json": '{"pools":[]}',
+                "data/ferroloom_analysis/loot_tables/blocks/simple.json": '{"pools":[]}',
+            },
+        )
+        collision_analysis = analyze_jar(collision_jar)
+        assert collision_analysis.verdict == "no compatible", (
+            collision_analysis.blockers,
+            collision_analysis.partial,
+        )
+        assert any(
+            "collides" in reason for reason in collision_analysis.blockers
+        ), collision_analysis.blockers
+
+        # Named item_modifier references are resolved from copied data files.
+        named_modifier_resources = {
+            "data/ferroloom_analysis/item_modifier/double.json": json.dumps(
+                {"type": "minecraft:set_count", "count": 2}
+            ),
+            "data/ferroloom_analysis/loot_table/blocks/simple_item.json": json.dumps(
+                {
+                    "type": "minecraft:block",
+                    "pools": [
+                        {
+                            "entries": [
+                                {
+                                    "type": "minecraft:item",
+                                    "name": "ferroloom_analysis:simple_item",
+                                    "modifier": "ferroloom_analysis:double",
+                                }
+                            ]
+                        }
+                    ],
+                }
+            ),
+        }
+        named_modifier_jar = compile_jar(
+            tmp / "named-modifier",
+            {
+                "dev/ferroloom/fixture/analysis/SimpleAnalysisMod.java": SIMPLE_SOURCE.replace(
+                    "__MARKER__", str(tmp / "named-modifier-marker.txt")
+                )
+            },
+            metadata,
+            named_modifier_resources,
+        )
+        named_modifier_analysis = analyze_jar(named_modifier_jar)
+        assert named_modifier_analysis.verdict == "compatible", (
+            named_modifier_analysis.blockers,
+            named_modifier_analysis.partial,
+        )
+
         # Fabric Loader accepts literal newlines in fabric.mod.json strings; the
         # analyzer must accept the same metadata instead of rejecting it.
         newline_jar = tmp / "newline-metadata.jar"

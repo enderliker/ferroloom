@@ -64,6 +64,7 @@ import net.minecraft.world.level.block.state.properties.WoodType;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -458,6 +459,9 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                         && method.getParameterTypes()[2] == InteractionHand.class) {
                     continue;
                 }
+                if (allowItemUse && isItemHelper(method)) {
+                    continue;
+                }
                 methods.add(method.getName());
             }
             if (!methods.isEmpty()) {
@@ -475,6 +479,14 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
             }
         }
         return problems;
+    }
+
+    private static boolean isItemHelper(Method method) {
+        int modifiers = method.getModifiers();
+        return Modifier.isPrivate(modifiers)
+                || Modifier.isStatic(modifiers)
+                || method.isSynthetic()
+                || method.isBridge();
     }
 
     private static boolean isNeutralSubclass(Class<?> clazz, Class<?> base) {
@@ -650,6 +662,13 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
             if (mapColor < 0 || mapColor > 61) {
                 problems.add("map color id " + mapColor + " is outside Horizon's 0..61 range");
             }
+            int light = state.getLightEmission();
+            for (BlockState possible : block.getStateDefinition().getPossibleStates()) {
+                if (possible.getLightEmission() != light) {
+                    problems.add("light emission varies by block state; not representable");
+                    break;
+                }
+            }
             if (!problems.isEmpty()) {
                 result.omittedBlocks.add(id.toString());
                 for (String problem : problems) {
@@ -665,7 +684,6 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
             registration.properties.put("hardness", block.defaultDestroyTime());
             registration.properties.put("explosion_resistance", block.getExplosionResistance());
             registration.properties.put("requires_tool", state.requiresCorrectToolForDrops());
-            int light = state.getLightEmission();
             if (light != 0) {
                 registration.properties.put("light", light);
             }

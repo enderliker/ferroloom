@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fabric_json import loads_fabric_json
-from loot_tables import LootTableError, normalize_loot_table
+from loot_tables import LootTableError, loot_table_target_path, normalize_copied_loot_tables
 
 HORIZON_ID = re.compile(r"^[a-z0-9_]{1,64}$")
 TARGET_VERSIONS = {
@@ -139,15 +139,23 @@ class Analysis:
             self.supported.append(message)
 
 
+def _need(data: bytes, pos: int, size: int) -> None:
+    if pos < 0 or pos + size > len(data):
+        raise AnalysisError("class file truncated")
+
+
 def _u1(data: bytes, pos: int) -> tuple[int, int]:
+    _need(data, pos, 1)
     return data[pos], pos + 1
 
 
 def _u2(data: bytes, pos: int) -> tuple[int, int]:
+    _need(data, pos, 2)
     return struct.unpack_from(">H", data, pos)[0], pos + 2
 
 
 def _u4(data: bytes, pos: int) -> tuple[int, int]:
+    _need(data, pos, 4)
     return struct.unpack_from(">I", data, pos)[0], pos + 4
 
 
@@ -181,6 +189,7 @@ def parse_class(data: bytes) -> ClassInfo:
         tag, pos = _u1(data, pos)
         if tag == 1:  # Utf8
             length, pos = _u2(data, pos)
+            _need(data, pos, length)
             cp[index] = _decode_modified_utf8(data[pos : pos + length])
             pos += length
         elif tag in (3, 4):  # Integer, Float
@@ -235,6 +244,7 @@ def parse_class(data: bytes) -> ClassInfo:
         for _ in range(attributes_count):
             _, pos = _u2(data, pos)
             length, pos = _u4(data, pos)
+            _need(data, pos, length)
             pos += length
         return pos
 
@@ -482,6 +492,12 @@ def _item_override_allowed(name: str, descriptor: str) -> bool:
             "Lnet/minecraft/world/InteractionHand;)"
         )
     )
+
+
+def _item_helper_method(access: int) -> bool:
+    # Private/static/compiler-generated helpers and lambda bodies do not
+    # override a Minecraft Item hook; only real hook overrides are rejected.
+    return bool(access & 0x0002 or access & 0x0008 or access & 0x1000 or access & 0x0040)
 
 
 def _classify_block_ref(name: str) -> tuple[str, str] | None:
@@ -1004,10 +1020,17 @@ def analyze_jar(path: Path) -> Analysis:
             if len(parts) < 3 or parts[0] not in ("assets", "data"):
                 continue
             root, namespace, rest = parts
-            if root in ("assets", "data") and namespace != "minecraft":
-                own_namespaces.add(namespace)
             copied_entry = False
-            if namespace != "minecraft":
+            if namespace == "c":
+                if root == "data" and rest.startswith("tags/"):
+                    copied_entry = True
+                else:
+                    analysis.block(
+                        f"recurso {entry} usa el namespace reservado c; Horizon solo permite "
+                        "tags de convención en data/c/tags/"
+                    )
+            elif namespace != "minecraft":
+                own_namespaces.add(namespace)
                 copied_entry = True
             elif root == "data" and rest.startswith("tags/"):
                 copied_entry = True
@@ -1033,6 +1056,7 @@ def analyze_jar(path: Path) -> Analysis:
         copied_tags: list[str] = []
         copied_loot_tables: list[str] = []
         translated_loot_tables: list[str] = []
+        loot_sources: list[str] = []
         worldgen_files: list[str] = []
         function_files: list[str] = []
         resource_problems: list[str] = []
@@ -1048,7 +1072,9 @@ def analyze_jar(path: Path) -> Analysis:
                     worldgen_files.append(entry)
                 elif kind in ("function", "functions"):
                     function_files.append(entry)
-                if kind in ("recipe", "recipes", "loot_table", "loot_tables", "tags", "advancement", "advancements"):
+                if kind in ("loot_table", "loot_tables"):
+                    loot_sources.append(entry)
+                if kind in ("recipe", "recipes", "tags", "advancement", "advancements"):
                     if entry.endswith(".json"):
                         try:
                             parsed = json.loads(jar.read(entry).decode("utf-8"))
@@ -1064,19 +1090,34 @@ def analyze_jar(path: Path) -> Analysis:
                                     f"receta {entry} usa tipo de receta no vanilla {recipe_type!r}; "
                                     "no representable sin código Java"
                                 )
-                        elif kind in ("loot_table", "loot_tables"):
-                            try:
-                                _normalized, loot_changes = normalize_loot_table(
-                                    parsed, label=entry
-                                )
-                            except LootTableError as exc:
-                                analysis.block(
-                                    f"loot table incompatible con Horizon: {exc}"
-                                )
-                            else:
-                                copied_loot_tables.append(entry)
-                                if loot_changes or kind == "loot_tables":
-                                    translated_loot_tables.append(entry)
+        loot_resource_names = [
+            entry
+            for entry in copied
+            if len(entry.split("/")) >= 4
+            and entry.split("/")[0] == "data"
+            and entry.split("/")[2]
+            in ("loot_table", "loot_tables", "item_modifier", "item_modifiers")
+            and entry.endswith(".json")
+        ]
+        if loot_resource_names:
+            loot_files = {entry: jar.read(entry) for entry in loot_resource_names}
+            try:
+                loot_changes = normalize_copied_loot_tables(
+                    loot_files, mod_id=mod_id if isinstance(mod_id, str) else "mod"
+                )
+            except LootTableError as exc:
+                analysis.block(f"loot table incompatible con Horizon: {exc}")
+            else:
+                copied_loot_tables = loot_sources
+                translated_loot_tables = [
+                    entry
+                    for entry in loot_sources
+                    if any(
+                        change.startswith(entry)
+                        or change.startswith(loot_table_target_path(entry) or entry)
+                        for change in loot_changes
+                    )
+                ]
 
         if copied_recipes:
             analysis.support(f"{len(copied_recipes)} receta(s) de data pack en namespaces copiados")
@@ -1231,6 +1272,8 @@ def analyze_jar(path: Path) -> Analysis:
                         if name in {"<init>", "<clinit>"}:
                             continue
                         if _item_override_allowed(name, descriptor):
+                            continue
+                        if _item_helper_method(access):
                             continue
                         bad.append(f"{name}{descriptor}")
                 if bad:

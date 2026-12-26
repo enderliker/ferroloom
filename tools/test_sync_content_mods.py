@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 from build_content_mod import build_content_mod
-from sync_content_mods import sync_content_mods
+from sync_content_mods import GENERATION_VERSION, sync_content_mods
 
 
 def rewrite_jar(source: Path, target: Path, replace: dict[str, bytes]) -> None:
@@ -32,6 +32,24 @@ def make_failing_mod(path: Path) -> None:
                     "id": "ferroloom_failing",
                     "version": "1.0.0",
                     "name": "Failing mod",
+                    "environment": "client",
+                    "entrypoints": {"main": ["missing.Entrypoint"]},
+                    "depends": {"fabricloader": ">=0.20.1", "minecraft": "*"},
+                }
+            ),
+        )
+
+
+def make_failing_same_id(path: Path) -> None:
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "fabric.mod.json",
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "id": "ferroloom_content",
+                    "version": "1.0.1",
+                    "name": "Failing replacement with same id",
                     "environment": "client",
                     "entrypoints": {"main": ["missing.Entrypoint"]},
                     "depends": {"fabricloader": ">=0.20.1", "minecraft": "*"},
@@ -138,6 +156,88 @@ def main() -> None:
         with zipfile.ZipFile(ruby_hmod) as archive:
             manifest = archive.read("horizon-mod.toml").decode()
         assert 'version = "26.9.15-26.3-fabric"' in manifest, manifest
+
+        # An intact artifact from older generation rules is revalidated and
+        # regenerated on upgrade, even when the jar hash and hmod hash match.
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        assert state["mods"]["ferroloom_content"]["generator_version"] == GENERATION_VERSION
+        working_jar = ruby_jar.read_bytes()
+        del state["mods"]["ferroloom_content"]["generator_version"]
+        state_file.write_text(
+            json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        report, out, err = run_sync(instance)
+        assert report.generated == ["ferroloom_content"], (report, out, err)
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        assert state["mods"]["ferroloom_content"]["generator_version"] == GENERATION_VERSION
+        assert "mod.ferroloom_content:true" in enabled.read_text(encoding="utf-8")
+
+        # If the current rules reject that stale artifact, it must not remain
+        # enabled; once the jar is fixed, sync regenerates and enables it.
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        del state["mods"]["ferroloom_content"]["generator_version"]
+        state_file.write_text(
+            json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        with zipfile.ZipFile(ruby_jar) as archive:
+            loot_name = next(
+                name
+                for name in archive.namelist()
+                if "/loot_table/" in name and name.endswith(".json")
+            )
+        bad_loot = json.dumps(
+            {
+                "type": "minecraft:block",
+                "pools": [
+                    {
+                        "conditions": [{"condition": "minecraft:unknown_condition"}],
+                        "entries": [
+                            {"type": "minecraft:item", "name": "ferroloom_content:ruby"}
+                        ],
+                        "rolls": 1,
+                    }
+                ],
+            }
+        ).encode("utf-8")
+        temp_jar = mods_dir / "ruby-new.tmp"
+        rewrite_jar(ruby_jar, temp_jar, {loot_name: bad_loot})
+        ruby_jar.unlink()
+        temp_jar.rename(ruby_jar)
+        report, out, err = run_sync(instance)
+        assert any(item == "ferroloom_content" for item, _ in report.failed), report
+        assert "unknown_condition" in err, err
+        assert ruby_hmod.is_file()
+        assert "mod.ferroloom_content" not in enabled.read_text(encoding="utf-8")
+        ruby_jar.write_bytes(working_jar)
+        report, out, err = run_sync(instance)
+        assert report.generated == ["ferroloom_content"], (report, out, err)
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        assert state["mods"]["ferroloom_content"]["generator_version"] == GENERATION_VERSION
+        assert "mod.ferroloom_content:true" in enabled.read_text(encoding="utf-8")
+
+        # A refused replacement with the same mod id and a new filename must
+        # keep the previous package/state/enable line instead of treating the
+        # present mod id as removed during cleanup.
+        old_hmod_bytes = ruby_hmod.read_bytes()
+        old_state_bytes = state_file.read_bytes()
+        old_enabled_text = enabled.read_text(encoding="utf-8")
+        replacement = mods_dir / "ruby-replacement.jar"
+        make_failing_same_id(replacement)
+        ruby_jar.unlink()
+        report, out, err = run_sync(instance)
+        assert any(item == "ferroloom_content" for item, _ in report.failed), report
+        assert report.removed == [], (report, out, err)
+        assert "ENTRYPOINT_FAILED" in err or "missing.Entrypoint" in err, err
+        assert ruby_hmod.read_bytes() == old_hmod_bytes
+        assert state_file.read_bytes() == old_state_bytes
+        assert enabled.read_text(encoding="utf-8") == old_enabled_text
+        replacement.unlink()
+        ruby_jar.write_bytes(working_jar)
+        report, out, err = run_sync(instance)
+        assert report.unchanged == ["ferroloom_content"], (report, out, err)
+        assert "mod.ferroloom_content:true" in enabled.read_text(encoding="utf-8")
 
         # Removing the jar removes only its generated hmod and enable line.
         ruby_jar.unlink()

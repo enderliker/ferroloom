@@ -81,12 +81,95 @@ BAD_VARIANT_METADATA = {
     "depends": {"fabricloader": ">=0.20.1", "minecraft": "*", "java": ">=25"},
 }
 
+BAD_LIGHT_SOURCE = """\
+package dev.ferroloom.fixture.badlight;
 
-def compile_bad_variant(tmp: Path) -> Path:
-    src = tmp / "bad-src" / "dev" / "ferroloom" / "fixture" / "badvariant"
+import net.fabricmc.api.ModInitializer;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.state.BlockBehaviour;
+import net.minecraft.world.level.block.state.properties.SlabType;
+
+public final class BadLightMod implements ModInitializer {
+    @Override
+    public void onInitialize() {
+        ResourceKey<net.minecraft.world.level.block.Block> key = ResourceKey.create(
+                Registries.BLOCK,
+                Identifier.fromNamespaceAndPath("ferroloom_badlight", "glowing_slab"));
+        Registry.register(
+                BuiltInRegistries.BLOCK,
+                key,
+                new SlabBlock(BlockBehaviour.Properties.of()
+                        .setId(key)
+                        .strength(2.0F)
+                        .lightLevel(state -> state.getValue(SlabBlock.TYPE) == SlabType.DOUBLE
+                                ? 15
+                                : 0)));
+    }
+}
+"""
+
+BAD_LIGHT_METADATA = {
+    "schemaVersion": 1,
+    "id": "ferroloom_badlight",
+    "version": "1.0.0",
+    "name": "Bad Light Fixture",
+    "environment": "client",
+    "entrypoints": {"main": ["dev.ferroloom.fixture.badlight.BadLightMod"]},
+    "depends": {"fabricloader": ">=0.20.1", "minecraft": "*", "java": ">=25"},
+}
+
+BAD_C_SOUND_SOURCE = """\
+package dev.ferroloom.fixture.badcsound;
+
+import net.fabricmc.api.ModInitializer;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.sounds.SoundEvent;
+
+public final class BadCSoundMod implements ModInitializer {
+    @Override
+    public void onInitialize() {
+        Identifier id = Identifier.fromNamespaceAndPath("c", "bad_sound");
+        ResourceKey<SoundEvent> key = ResourceKey.create(Registries.SOUND_EVENT, id);
+        Registry.register(
+                BuiltInRegistries.SOUND_EVENT,
+                key,
+                SoundEvent.createVariableRangeEvent(id));
+    }
+}
+"""
+
+BAD_C_SOUND_METADATA = {
+    "schemaVersion": 1,
+    "id": "ferroloom_badcsound",
+    "version": "1.0.0",
+    "name": "Bad c Registry Fixture",
+    "environment": "client",
+    "entrypoints": {"main": ["dev.ferroloom.fixture.badcsound.BadCSoundMod"]},
+    "depends": {"fabricloader": ">=0.20.1", "minecraft": "*", "java": ">=25"},
+}
+
+
+def compile_source_jar(
+    tmp: Path,
+    label: str,
+    package_path: str,
+    source_name: str,
+    source: str,
+    metadata: dict,
+) -> Path:
+    src = tmp / f"{label}-src" / package_path
     src.mkdir(parents=True)
-    (src / "BadVariantMod.java").write_text(BAD_VARIANT_SOURCE, encoding="utf-8")
-    classes = tmp / "bad-classes"
+    (src / source_name).write_text(source, encoding="utf-8")
+    classes = tmp / f"{label}-classes"
     classes.mkdir()
     cp = os.pathsep.join(
         str(path)
@@ -96,13 +179,33 @@ def compile_bad_variant(tmp: Path) -> Path:
             *[Path(x) for x in classpath().split(os.pathsep) if x],
         ]
     )
-    run([tool("javac"), "-cp", cp, "-d", str(classes), str(src / "BadVariantMod.java")])
-    (classes / "fabric.mod.json").write_text(
-        json.dumps(BAD_VARIANT_METADATA), encoding="utf-8"
-    )
-    jar_path = tmp / "bad-variant.jar"
+    run([tool("javac"), "-cp", cp, "-d", str(classes), str(src / source_name)])
+    (classes / "fabric.mod.json").write_text(json.dumps(metadata), encoding="utf-8")
+    jar_path = tmp / f"{label}.jar"
     run([tool("jar"), "--create", "--file", str(jar_path), "-C", str(classes), "."])
     return jar_path
+
+
+def compile_bad_variant(tmp: Path) -> Path:
+    return compile_source_jar(
+        tmp,
+        "bad-variant",
+        "dev/ferroloom/fixture/badvariant",
+        "BadVariantMod.java",
+        BAD_VARIANT_SOURCE,
+        BAD_VARIANT_METADATA,
+    )
+
+
+def compile_bad_light(tmp: Path) -> Path:
+    return compile_source_jar(
+        tmp,
+        "bad-light",
+        "dev/ferroloom/fixture/badlight",
+        "BadLightMod.java",
+        BAD_LIGHT_SOURCE,
+        BAD_LIGHT_METADATA,
+    )
 
 
 def main() -> None:
@@ -172,12 +275,39 @@ def main() -> None:
         )
         assert "getShape" in err.getvalue(), err.getvalue()
 
+        # A variant block whose light emission differs between states cannot
+        # carry that per-state behavior through the scalar block property.
+        bad_light_jar = compile_bad_light(tmp)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            try:
+                generate_content_mod(
+                    bad_light_jar, tmp / "bad-light-out", game_classpath=game_classpath
+                )
+            except RuntimeError as exc:
+                light_message = str(exc)
+            else:
+                raise AssertionError("state-varying light block unexpectedly generated content")
+        assert "light emission varies by block state" in err.getvalue(), err.getvalue()
+        assert "registers content Horizon cannot represent" in light_message, light_message
+        assert not (tmp / "bad-light-out" / "ferroloom_badlight.hmod").exists()
+        bad_light_analysis = analyze_jar(bad_light_jar)
+        assert bad_light_analysis.verdict != "no compatible", (
+            bad_light_analysis.blockers,
+            bad_light_analysis.partial,
+        )
+
         def rewrite_jar(source: Path, target: Path, replace: dict[str, bytes]) -> None:
             with zipfile.ZipFile(source) as source_zip, zipfile.ZipFile(
                 target, "w", compression=zipfile.ZIP_DEFLATED
             ) as target_zip:
+                written = set()
                 for name in source_zip.namelist():
                     target_zip.writestr(name, replace.get(name, source_zip.read(name)))
+                    written.add(name)
+                for name, data in replace.items():
+                    if name not in written:
+                        target_zip.writestr(name, data)
 
         legacy_loot = {
             "type": "minecraft:block",
@@ -229,13 +359,13 @@ def main() -> None:
         slab_entry = slab_loot["pools"][0]["entries"][0]
         assert "functions" not in slab_entry, slab_entry
         assert slab_entry["modifier"][0]["type"] == "minecraft:set_count", slab_entry
-        assert slab_entry["modifier"][0]["conditions"][0]["type"] == (
+        assert slab_entry["modifier"][0]["condition"]["type"] == (
             "minecraft:block_state_property"
         ), slab_entry
         assert slab_entry["modifier"][1] == {"type": "minecraft:explosion_decay"}
-        assert slab_loot["pools"][0]["conditions"] == [
-            {"type": "minecraft:survives_explosion"}
-        ]
+        assert slab_loot["pools"][0]["condition"] == {
+            "type": "minecraft:survives_explosion"
+        }
         legacy_analysis = analyze_jar(legacy_jar)
         assert legacy_analysis.verdict == "compatible", (
             legacy_analysis.blockers,
@@ -294,6 +424,96 @@ def main() -> None:
         assert any(
             "unknown_loot_condition" in reason for reason in bad_loot_analysis.blockers
         ), bad_loot_analysis.blockers
+
+        # Convention tags under c are copied without claiming the namespace;
+        # non-tag resources under c are rejected by generator and analyzer.
+        c_tag_jar = tmp / "c-tag.jar"
+        rewrite_jar(
+            jar,
+            c_tag_jar,
+            {
+                "data/c/tags/block/extra_c_fences.json": json.dumps(
+                    {"replace": False, "values": [f"{MOD_ID}:test_fence"]}
+                ).encode("utf-8")
+            },
+        )
+        c_tag_hmod = generate_content_mod(
+            c_tag_jar, tmp / "c-tag-out", game_classpath=game_classpath
+        )
+        with zipfile.ZipFile(c_tag_hmod) as archive:
+            c_names = set(archive.namelist())
+            assert "data/c/tags/block/extra_c_fences.json" in c_names, c_names
+            manifest = archive.read("horizon-mod.toml").decode()
+            assert '"c"' not in manifest and "namespaces" not in manifest, manifest
+        c_tag_analysis = analyze_jar(c_tag_jar)
+        assert c_tag_analysis.verdict == "compatible", (
+            c_tag_analysis.blockers,
+            c_tag_analysis.partial,
+        )
+
+        c_recipe_jar = tmp / "c-recipe.jar"
+        rewrite_jar(
+            jar,
+            c_recipe_jar,
+            {
+                "data/c/recipe/example.json": json.dumps(
+                    {"type": "minecraft:crafting_shapeless"}
+                ).encode("utf-8")
+            },
+        )
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            try:
+                generate_content_mod(
+                    c_recipe_jar, tmp / "c-recipe-out", game_classpath=game_classpath
+                )
+            except RuntimeError as exc:
+                c_message = str(exc)
+            else:
+                raise AssertionError("reserved c non-tag resource unexpectedly generated content")
+        assert "reserved namespace c" in c_message, c_message
+        assert not (tmp / "c-recipe-out" / f"{MOD_ID}.hmod").exists()
+        c_recipe_analysis = analyze_jar(c_recipe_jar)
+        assert c_recipe_analysis.verdict == "no compatible", (
+            c_recipe_analysis.blockers,
+            c_recipe_analysis.partial,
+        )
+        assert any(
+            "namespace reservado c" in reason for reason in c_recipe_analysis.blockers
+        ), c_recipe_analysis.blockers
+
+        # Unsupported registries in c remain visible to the bridge when the mod
+        # ships a c convention tag, so generation cannot drop the validation.
+        bad_c_sound = compile_source_jar(
+            tmp,
+            "bad-c-sound",
+            "dev/ferroloom/fixture/badcsound",
+            "BadCSoundMod.java",
+            BAD_C_SOUND_SOURCE,
+            BAD_C_SOUND_METADATA,
+        )
+        bad_c_sound_tagged = tmp / "bad-c-sound-tagged.jar"
+        rewrite_jar(
+            bad_c_sound,
+            bad_c_sound_tagged,
+            {
+                "data/c/tags/block/example.json": json.dumps(
+                    {"replace": False, "values": []}
+                ).encode("utf-8")
+            },
+        )
+        try:
+            generate_content_mod(
+                bad_c_sound_tagged,
+                tmp / "bad-c-sound-out",
+                game_classpath=game_classpath,
+            )
+        except RuntimeError as exc:
+            c_sound_message = str(exc)
+        else:
+            raise AssertionError("unsupported c-namespace registry unexpectedly generated content")
+        assert "c:bad_sound" in c_sound_message, c_sound_message
+        assert "sound_event" in c_sound_message, c_sound_message
 
     print("Block variants content test passed.")
 

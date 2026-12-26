@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import copy
 import json
-from typing import Any
+from typing import Any, Callable
 
 SUPPORTED_CONDITIONS = frozenset(
     {
@@ -88,6 +88,8 @@ SUPPORTED_NAMED_PREDICATES = frozenset(
     }
 )
 
+ModifierResolver = Callable[[str, str, tuple[str, ...]], Any]
+
 
 class LootTableError(ValueError):
     """A loot table construct Horizon cannot evaluate without changing behavior."""
@@ -98,6 +100,30 @@ def _unsupported(kind: str, ident: str, path: str) -> LootTableError:
         f"{path}: {kind} {ident!r} is not evaluated by Horizon; "
         "refusing to keep drops that would be lost or changed"
     )
+
+
+def _resource_target_path(
+    name: str, source_dirs: tuple[str, ...], target_dir: str
+) -> str | None:
+    parts = name.split("/")
+    if (
+        len(parts) < 4
+        or parts[0] != "data"
+        or parts[2] not in source_dirs
+        or not name.endswith(".json")
+    ):
+        return None
+    target = list(parts)
+    target[2] = target_dir
+    return "/".join(target)
+
+
+def loot_table_target_path(name: str) -> str | None:
+    return _resource_target_path(name, ("loot_table", "loot_tables"), "loot_table")
+
+
+def item_modifier_target_path(name: str) -> str | None:
+    return _resource_target_path(name, ("item_modifier", "item_modifiers"), "item_modifier")
 
 
 def _normalize_match_tool(obj: dict[str, Any], path: str, changes: list[str]) -> None:
@@ -273,23 +299,40 @@ def _normalize_condition(condition: Any, path: str, changes: list[str]) -> Any:
 def _normalize_condition_holder(
     obj: dict[str, Any], path: str, changes: list[str]
 ) -> dict[str, Any]:
-    if "condition" in obj:
-        obj["condition"] = _normalize_condition(
+    singular: Any = None
+    has_singular = "condition" in obj
+    if has_singular:
+        singular = _normalize_condition(
             obj["condition"], f"{path}.condition", changes
         )
     if "conditions" in obj:
         conditions = obj["conditions"]
         if not isinstance(conditions, list):
             raise LootTableError(f"{path}: conditions must be a list")
-        obj["conditions"] = [
+        normalized = [
             _normalize_condition(condition, f"{path}.conditions[{index}]", changes)
             for index, condition in enumerate(conditions)
         ]
+        terms = ([singular] if has_singular else []) + normalized
+        if terms:
+            singular = terms[0] if len(terms) == 1 else {
+                "type": "minecraft:all_of",
+                "terms": terms,
+            }
+            has_singular = True
+        obj.pop("conditions", None)
+        changes.append(f"{path}: conditions -> singular condition")
+    if has_singular:
+        obj["condition"] = singular
     return obj
 
 
 def _normalize_modifier(
-    modifier: Any, path: str, changes: list[str]
+    modifier: Any,
+    path: str,
+    changes: list[str],
+    resolve: ModifierResolver | None = None,
+    stack: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     if not isinstance(modifier, dict):
         raise LootTableError(f"{path}: function entry must be an object")
@@ -314,26 +357,69 @@ def _normalize_modifier(
     _normalize_condition_holder(obj, path, changes)
     if "modifier" in obj:
         obj["modifier"] = _normalize_modifier_chain(
-            obj["modifier"], f"{path}.modifier", changes
+            obj["modifier"],
+            f"{path}.modifier",
+            changes,
+            resolve=resolve,
+            stack=stack,
         )
+    if kind == "minecraft:set_contents":
+        entries = obj.get("entries")
+        if not isinstance(entries, list):
+            raise LootTableError(f"{path}: set_contents requires an entries list")
+        obj["entries"] = [
+            _normalize_entry(
+                entry,
+                f"{path}.entries[{index}]",
+                changes,
+                resolve=resolve,
+                stack=stack,
+            )
+            for index, entry in enumerate(entries)
+        ]
     return obj
 
 
 def _normalize_modifier_chain(
-    chain: Any, path: str, changes: list[str]
+    chain: Any,
+    path: str,
+    changes: list[str],
+    resolve: ModifierResolver | None = None,
+    stack: tuple[str, ...] = (),
 ) -> Any:
+    if isinstance(chain, str):
+        if resolve is None:
+            raise LootTableError(
+                f"{path}: named modifier reference {chain!r} cannot be resolved "
+                "without its item_modifier definition"
+            )
+        resolved = resolve(chain, path, stack)
+        changes.append(f"{path}: named modifier reference {chain!r} inlined")
+        return copy.deepcopy(resolved)
     if isinstance(chain, list):
         return [
-            _normalize_modifier(item, f"{path}[{index}]", changes)
+            _normalize_modifier(
+                item,
+                f"{path}[{index}]",
+                changes,
+                resolve=resolve,
+                stack=stack,
+            )
             for index, item in enumerate(chain)
         ]
     if isinstance(chain, dict):
-        return _normalize_modifier(chain, path, changes)
-    raise LootTableError(f"{path}: modifier must be an object or list")
+        return _normalize_modifier(
+            chain, path, changes, resolve=resolve, stack=stack
+        )
+    raise LootTableError(f"{path}: modifier must be an object, list or named reference")
 
 
 def _normalize_modifier_field(
-    obj: dict[str, Any], path: str, changes: list[str]
+    obj: dict[str, Any],
+    path: str,
+    changes: list[str],
+    resolve: ModifierResolver | None = None,
+    stack: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     if "functions" in obj:
         if "modifier" in obj and obj["modifier"] != obj["functions"]:
@@ -344,17 +430,27 @@ def _normalize_modifier_field(
         changes.append(f"{path}: functions -> modifier")
     if "modifier" in obj and obj["modifier"] is not None:
         obj["modifier"] = _normalize_modifier_chain(
-            obj["modifier"], f"{path}.modifier", changes
+            obj["modifier"],
+            f"{path}.modifier",
+            changes,
+            resolve=resolve,
+            stack=stack,
         )
     return obj
 
 
-def _normalize_entry(entry: Any, path: str, changes: list[str]) -> Any:
+def _normalize_entry(
+    entry: Any,
+    path: str,
+    changes: list[str],
+    resolve: ModifierResolver | None = None,
+    stack: tuple[str, ...] = (),
+) -> Any:
     if not isinstance(entry, dict):
         raise LootTableError(f"{path}: loot entry must be an object")
     obj = dict(entry)
     _normalize_condition_holder(obj, path, changes)
-    _normalize_modifier_field(obj, path, changes)
+    _normalize_modifier_field(obj, path, changes, resolve=resolve, stack=stack)
     entry_type = obj.get("type")
     if not isinstance(entry_type, str) or entry_type not in SUPPORTED_ENTRY_TYPES:
         raise _unsupported("entry type", str(entry_type), path)
@@ -363,20 +459,53 @@ def _normalize_entry(entry: Any, path: str, changes: list[str]) -> Any:
         if not isinstance(children, list):
             raise LootTableError(f"{path}: {entry_type} requires a children list")
         obj["children"] = [
-            _normalize_entry(child, f"{path}.children[{index}]", changes)
+            _normalize_entry(
+                child,
+                f"{path}.children[{index}]",
+                changes,
+                resolve=resolve,
+                stack=stack,
+            )
             for index, child in enumerate(children)
         ]
-    if entry_type == "minecraft:loot_table" and isinstance(obj.get("value"), dict):
-        inline, inline_changes = normalize_loot_table(
-            obj["value"], label=f"{path}.value"
-        )
-        obj["value"] = inline
-        changes.extend(inline_changes)
+    if entry_type == "minecraft:loot_table":
+        if "name" in obj:
+            legacy = obj.pop("name")
+            if "value" in obj and obj["value"] != legacy:
+                raise LootTableError(
+                    f"{path}: loot_table entry has conflicting name and value"
+                )
+            if "value" not in obj:
+                obj["value"] = legacy
+            changes.append(f"{path}: loot_table entry name -> value")
+        if "value" not in obj:
+            raise LootTableError(
+                f"{path}: loot_table entry has neither value nor legacy name"
+            )
+        value = obj["value"]
+        if isinstance(value, str):
+            if not value.strip():
+                raise LootTableError(f"{path}: loot_table entry value is empty")
+        elif isinstance(value, dict):
+            inline, inline_changes = normalize_loot_table(
+                value,
+                label=f"{path}.value",
+                modifier_resolver=resolve,
+            )
+            obj["value"] = inline
+            changes.extend(inline_changes)
+        else:
+            raise LootTableError(
+                f"{path}: loot_table entry value must be an id or inline table"
+            )
     return obj
 
 
 def normalize_loot_table(
-    document: Any, *, label: str = "loot table"
+    document: Any,
+    *,
+    label: str = "loot table",
+    modifier_resolver: ModifierResolver | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Return a Horizon-compatible copy of a loot table plus translation notes.
 
@@ -390,20 +519,32 @@ def normalize_loot_table(
     pools = table.get("pools", [])
     if not isinstance(pools, list):
         raise LootTableError(f"{label}: pools must be a list")
-    _normalize_modifier_field(table, f"{label}.table", changes)
+    _normalize_modifier_field(
+        table, f"{label}.table", changes, resolve=modifier_resolver
+    )
     normalized_pools: list[Any] = []
     for index, pool in enumerate(pools):
         if not isinstance(pool, dict):
             raise LootTableError(f"{label}: pools[{index}] must be an object")
         item = dict(pool)
         _normalize_condition_holder(item, f"{label}.pools[{index}]", changes)
-        _normalize_modifier_field(item, f"{label}.pools[{index}]", changes)
+        _normalize_modifier_field(
+            item,
+            f"{label}.pools[{index}]",
+            changes,
+            resolve=modifier_resolver,
+        )
         entries = item.get("entries")
         if entries is not None:
             if not isinstance(entries, list):
                 raise LootTableError(f"{label}: pools[{index}].entries must be a list")
             item["entries"] = [
-                _normalize_entry(entry, f"{label}.pools[{index}].entries[{entry_index}]", changes)
+                _normalize_entry(
+                    entry,
+                    f"{label}.pools[{index}].entries[{entry_index}]",
+                    changes,
+                    resolve=modifier_resolver,
+                )
                 for entry_index, entry in enumerate(entries)
             ]
         normalized_pools.append(item)
@@ -412,42 +553,106 @@ def normalize_loot_table(
     return table, changes
 
 
+def _parse_json_resource(raw: bytes, target: str, kind: str) -> Any:
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise LootTableError(f"{target}: invalid JSON ({kind}): {exc}") from exc
+
+
 def normalize_copied_loot_tables(
     files: dict[str, bytes], *, mod_id: str
 ) -> list[str]:
-    """Normalize every copied ``data/<ns>/loot_table(s)/**`` file in place.
+    """Normalize copied loot tables and item modifiers in place.
 
-    Legacy ``loot_tables/`` paths are moved to the 26.3 ``loot_table/`` path.
-    Returns human-readable translation notes; raises LootTableError with a clear
-    message on any unsupported construct or invalid JSON.
+    Legacy ``loot_tables/`` and ``item_modifiers/`` paths are moved to the 26.3
+    singular directory names while preserving the namespace segment. Named item
+    modifier references are resolved from the mod's copied item_modifier files
+    and inlined because Horizon's block-drop evaluator does not load that
+    registry. Returns human-readable translation notes; raises LootTableError
+    on any unsupported construct, collision or invalid JSON.
     """
-    changes: list[str] = []
+    sources: list[tuple[str, str, str]] = []
     for name in sorted(list(files)):
-        parts = name.split("/")
-        if (
-            len(parts) < 4
-            or parts[0] != "data"
-            or parts[2] not in ("loot_table", "loot_tables")
-            or not name.endswith(".json")
-        ):
+        target = loot_table_target_path(name)
+        if target is not None:
+            sources.append((name, target, "loot_table"))
             continue
-        target = name
-        if parts[2] == "loot_tables":
-            target = name.replace("/loot_tables/", "/loot_table/", 1)
-            if target in files:
-                raise LootTableError(
-                    f"{name}: cannot translate legacy loot_tables path to {target}: "
-                    "both files exist"
-                )
-            files[target] = files.pop(name)
-            changes.append(f"{name}: legacy loot_tables path -> {target}")
-        raw = files[target]
-        try:
-            text = raw.decode("utf-8")
-            parsed = json.loads(text)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise LootTableError(f"{target}: invalid JSON: {exc}") from exc
-        normalized, notes = normalize_loot_table(parsed, label=target)
+        target = item_modifier_target_path(name)
+        if target is not None:
+            sources.append((name, target, "item_modifier"))
+
+    destinations: dict[str, str] = {}
+    source_names = {source for source, _, _ in sources}
+    for source, target, kind in sources:
+        if target in destinations and destinations[target] != source:
+            raise LootTableError(
+                f"{source}: {kind} path collides with {destinations[target]} at {target}"
+            )
+        destinations[target] = source
+        if source != target and target in files and target not in source_names:
+            raise LootTableError(
+                f"{source}: {kind} path collides with existing file {target}"
+            )
+
+    changes: list[str] = []
+    for source, target, kind in sources:
+        if source != target:
+            files[target] = files.pop(source)
+            changes.append(f"{source}: legacy {kind} path -> {target}")
+
+    # Load all item_modifier definitions first so loot-table references can be
+    # inlined with the same validation and condition handling as inline chains.
+    raw_modifiers: dict[str, tuple[str, Any]] = {}
+    for source, target, kind in sources:
+        if kind != "item_modifier":
+            continue
+        parsed = _parse_json_resource(files[target], target, "item_modifier")
+        parts = target.split("/")
+        ident = f"{parts[1]}:" + "/".join(parts[3:])[:-5]
+        raw_modifiers[ident] = (target, parsed)
+
+    normalized_modifiers: dict[str, Any] = {}
+
+    def resolve(ident: str, path: str, stack: tuple[str, ...]) -> Any:
+        if ident in normalized_modifiers:
+            return normalized_modifiers[ident]
+        if ident not in raw_modifiers:
+            raise LootTableError(
+                f"{path}: named modifier reference {ident!r} has no copied "
+                "data/<namespace>/item_modifier file; Horizon block drops cannot "
+                "evaluate it"
+            )
+        if ident in stack:
+            cycle = " -> ".join(stack + (ident,))
+            raise LootTableError(f"{path}: named modifier reference cycle: {cycle}")
+        target, parsed = raw_modifiers[ident]
+        normalized = _normalize_modifier_chain(
+            parsed,
+            target,
+            changes,
+            resolve=resolve,
+            stack=stack + (ident,),
+        )
+        normalized_modifiers[ident] = normalized
+        return normalized
+
+    for ident, (target, parsed) in sorted(raw_modifiers.items()):
+        normalized = resolve(ident, target, ())
+        if normalized != parsed:
+            files[target] = (
+                json.dumps(normalized, ensure_ascii=False, indent=2) + "\n"
+            ).encode("utf-8")
+
+    for source, target, kind in sources:
+        if kind != "loot_table":
+            continue
+        parsed = _parse_json_resource(files[target], target, "loot_table")
+        normalized, notes = normalize_loot_table(
+            parsed,
+            label=target,
+            modifier_resolver=resolve,
+        )
         changes.extend(notes)
         if normalized != parsed or notes:
             files[target] = (

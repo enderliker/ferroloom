@@ -7,11 +7,13 @@ import json
 import os
 import shutil
 import tempfile
+import zipfile
 from pathlib import Path
 
 from build_bridge import build_bridge
 from build_real_api_mod import build_real_api_mod, fabric_api_modules, minecraft_classpath
 from common import ROOT, classpath, run, tool
+from generate_content_mod import generate_content_mod
 from test_bridge import BridgeProcess, PLAYER_UUID
 
 MOD_ID = "ferroloom_itemtest"
@@ -211,6 +213,17 @@ def main() -> None:
         assert "Fabric item behaviors collected: 3 item(s)" in stderr, stderr
         assert "unsupported context" in stderr, stderr
         assert "level.getBlockState" in stderr, stderr
+
+        # A use override with private helper/lambda methods is still collected
+        # by the content generator instead of being omitted as an override.
+        hmod = generate_content_mod(
+            jar, tmp / "generated", game_classpath=game_classpath
+        )
+        assert hmod is not None and hmod.is_file(), hmod
+        with zipfile.ZipFile(hmod) as archive:
+            assert (
+                f"data/{MOD_ID}/horizon/item/ruby_wand.json" in archive.namelist()
+            ), archive.namelist()
 
     print("Java item-use bridge test passed.")
 
