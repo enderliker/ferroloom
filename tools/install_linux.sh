@@ -145,13 +145,21 @@ if instance_exists; then
   die "la instancia '$INSTANCE' ya existe; no se toca. Elige otro nombre con --instance."
 fi
 
-if ! horizon-launcher versions --installed | grep -Fq "$HORIZON_TAG"; then
+# No usar `horizon-launcher versions --installed`: ese comando ejecuta
+# reuse_prepared_everywhere()/refill_own_store() y puede descargar de Mojang otra
+# versión instalada (p. ej. 26.4.1); además, canalizarlo a `grep -q` cierra stdout
+# antes de tiempo y el launcher entra en pánico con "Broken pipe". El launcher
+# considera instalada una versión cuando existe versions/<tag>/.installed.
+LAUNCHER_DATA="$(launcher_data_dir)"
+if [[ -f "$LAUNCHER_DATA/versions/$HORIZON_TAG/.installed" ]]; then
+  echo "==> Horizon $HORIZON_TAG ya está instalada"
+else
   echo "==> Instalando Horizon $HORIZON_TAG"
   horizon-launcher install "$HORIZON_TAG" \
     || die "no se pudo instalar Horizon $HORIZON_TAG; instálala con 'horizon-launcher install $HORIZON_TAG'"
 fi
 
-RESOURCES_MANIFEST="$(launcher_data_dir)/versions/$HORIZON_TAG/.local/horizon-client/26.3/horizon-resources.json"
+RESOURCES_MANIFEST="$LAUNCHER_DATA/versions/$HORIZON_TAG/.local/horizon-client/26.3/horizon-resources.json"
 if [[ -f "$RESOURCES_MANIFEST" ]]; then
   echo "==> Recursos de Horizon $HORIZON_TAG ya preparados"
 else
