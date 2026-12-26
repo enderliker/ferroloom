@@ -23,8 +23,14 @@ RUNNABLE = {
     "test_fetch_jvm_libs.py": (
         "prueba reintentos y backoff del descargador con un servidor HTTP local; no usa red externa"
     ),
+    "test_install_linux.py": (
+        "prueba el classpath propio de la instancia y el instalador con comandos simulados; no usa Minecraft"
+    ),
     "test_loot_tables.py": (
         "prueba la normalización de loot tables legacy y el rechazo de condiciones/funciones no soportadas; no usa Minecraft"
+    ),
+    "test_sync_content_failures.py": (
+        "prueba fallos de preparación, desactivación de paquetes obsoletos y --fail-on-error sin Minecraft"
     ),
 }
 

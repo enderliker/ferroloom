@@ -20,7 +20,7 @@ FABRIC_MAVEN = "https://maven.fabricmc.net"
 REQUEST_TIMEOUT_SECONDS = 60.0
 MAX_ATTEMPTS = 5
 INITIAL_BACKOFF_SECONDS = 1.0
-MAX_BACKOFF_SECONDS = 60.0
+MAX_BACKOFF_SECONDS = 60.0  # also caps server-provided Retry-After delays
 RETRYABLE_HTTP_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
 
 ARTIFACTS = [

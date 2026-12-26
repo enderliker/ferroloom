@@ -64,6 +64,8 @@ python3 tools/test_item_use.py
 python3 tools/test_access_widener.py
 python3 tools/test_content_generation.py
 python3 tools/test_sync_content_mods.py
+python3 tools/test_sync_content_failures.py
+python3 tools/test_install_linux.py
 python3 tools/test_fetch_jvm_libs.py
 python3 tools/test_omitted_references.py
 python3 tools/test_registry_registration.py
@@ -96,7 +98,9 @@ Resultados esperados:
 - `tools/test_access_widener.py`: `Access widener/class tweaker bridge test passed.`
 - `tools/test_content_generation.py`: `Content generation test passed.`
 - `tools/test_sync_content_mods.py`: `Content sync test passed.`
-- `tools/test_fetch_jvm_libs.py`: `All 5 JVM library downloader tests passed.`
+- `tools/test_sync_content_failures.py`: `Sync failure-path tests passed.`
+- `tools/test_install_linux.py`: `Installer snapshot and failure tests passed.`
+- `tools/test_fetch_jvm_libs.py`: `All 6 JVM library downloader tests passed.`
 - `tools/test_omitted_references.py`: `Omitted reference validation test passed.`
 - `tools/test_registry_registration.py`: `Registry kind registration test passed.`
 - `tools/test_mod_analysis.py`: `Mod analysis test passed.`
@@ -160,7 +164,8 @@ El script `tools/install_linux.sh` automatiza estos pasos. Para hacerlo a mano:
 4. **Sincronizar contenido y exportar el classpath del juego**:
    ```sh
    python3 tools/sync_content_mods.py --instance-dir <game-dir>
-   export FERROLOOM_GAME_CLASSPATH="$(cat build/real-api-mod/game-classpath.txt)"
+   python3 tools/install_game_classpath.py --instance-dir <game-dir>
+   export FERROLOOM_GAME_CLASSPATH="$(cat <game-dir>/ferroloom/game-classpath.txt)"
    ```
 5. **Jugar**:
    ```sh
@@ -191,7 +196,8 @@ RUN=/tmp/ferroloom-headless
 mkdir -p "$RUN/home" "$RUN/game" "$RUN/player" \
   "$RUN/xdg-data" "$RUN/xdg-config" "$RUN/xdg-cache"
 python3 tools/install_dev.py --instance-dir "$RUN/game"
-export FERROLOOM_GAME_CLASSPATH="$(cat build/real-api-mod/game-classpath.txt)"
+python3 tools/install_game_classpath.py --instance-dir "$RUN/game"
+export FERROLOOM_GAME_CLASSPATH="$(cat "$RUN/game/ferroloom/game-classpath.txt")"
 
 # Directorio de la versión nativa instalada por el launcher. El nombre exacto
 # (native-0342a42-...) lo imprime horizon-launcher native-build o se ve en
@@ -231,11 +237,14 @@ para repetirla (no reutilices instancias con mundos reales):
 ```
 
 El script avisa antes de `horizon-launcher prepare` si faltan los recursos de Minecraft
-26.4.1 (puede leer la instalación local o descargar de Mojang), compila la versión
-nativa `native-0342a42-...`, exporta `FERROLOOM_GAME_CLASSPATH` y abre Horizon con
+26.4.1 (puede leer la instalación local o descargar de Mojang), falla si
+`sync_content_mods.py --fail-on-error` detecta algún mod con error, guarda el
+classpath y los artefactos del adaptador/módulos de Fabric API dentro de la instancia
+(`<game-dir>/ferroloom/`), compila la versión nativa `native-0342a42-...`, exporta
+`FERROLOOM_GAME_CLASSPATH` desde ese archivo de la instancia y abre Horizon con
 ventana. Con `--no-launch` termina sin abrir la ventana e imprime los dos comandos
-necesarios (`export FERROLOOM_GAME_CLASSPATH=...` y `horizon-launcher play ...`) para
-probarla después.
+necesarios (`export FERROLOOM_GAME_CLASSPATH=...` con la ruta de la instancia y
+`horizon-launcher play ...`) para probarla después.
 
 ## Integración continua (GitHub Actions)
 
@@ -248,7 +257,8 @@ Los workflows están en `.github/workflows/`:
   instala `cargo-horizon-mod` del commit
   `0342a42bd8279d6d5ba4b06ef6f3271b797f5667`, prepara el SDK fijado con
   `cargo horizon-mod check`, descarga los jars Java fijados por SHA-256 (con
-  reintentos y backoff ante 429/5xx transitorios, respetando `Retry-After`) y ejecuta
+  reintentos y backoff ante 429/5xx transitorios, respetando `Retry-After` con un tope
+  de 60 s por espera) y ejecuta
   `cargo fmt -- --check`, `cargo clippy --locked --all-targets -- -D warnings`,
   `cargo test --locked`, las pruebas Python sin Minecraft
   (`tools/ci_python_tests.py`) y `bash -n` de todos los `.sh` versionados.
@@ -272,9 +282,12 @@ falla. Además deja la lista en el log y en el resumen del job. En la actualidad
 
 - Se ejecutan `tools/test_bridge.py` (bridge Java, Fabric Loader y jars de
   `runtime/`, sin clases de Minecraft), `tools/test_fetch_jvm_libs.py` (reintentos,
-  backoff y `Retry-After` del descargador con un servidor HTTP local) y
+  backoff y `Retry-After` con tope del descargador con un servidor HTTP local),
   `tools/test_loot_tables.py` (normalización de loot tables legacy y rechazo de
-  condiciones/funciones no soportadas).
+  condiciones/funciones no soportadas), `tools/test_sync_content_failures.py`
+  (conversión de fallos de preparación, desactivación de paquetes obsoletos y
+  `--fail-on-error`) y `tools/test_install_linux.py` (classpath propio de la instancia
+  y aborto del instalador si falla la sincronización).
 - Se omiten, sin ejecutarlas ni marcarlas como aprobadas, porque necesitan una
   instalación local de Minecraft 26.4.1 para compilar o ejecutar contra sus clases:
   `test_access_widener.py`, `test_block_variants.py`, `test_command_context.py`,

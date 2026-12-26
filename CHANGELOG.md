@@ -13,10 +13,12 @@ el generador están fijados a 26.4.1; **0.2.0 ya no soporta Minecraft 26.3**.
 
 - **Contexto de jugador en comandos Fabric** (protocolo NDJSON v6): las peticiones
   `command_request` incluyen el nivel de permiso efectivo de la fuente y, si hay un
-  jugador efectivo, su UUID, nombre, nivel de permiso propio y `minecraft:play_time`
-  en ticks. El bridge construye un `CommandSourceStack` con `PermissionSet` real y un
-  `ContextPlayer`/`ContextStatsCounter` mínimos; el analizador reconoce este
-  subconjunto.
+  jugador efectivo, su UUID, nombre y nivel de permiso propio; además incluyen
+  `minecraft:play_time` en ticks solo cuando el host puede proporcionarla (si no,
+  omiten `playTimeTicks` y los comandos que lean esa estadística reciben
+  `UNSUPPORTED_CONTEXT`). El bridge construye un `CommandSourceStack` con
+  `PermissionSet` real y un `ContextPlayer`/`ContextStatsCounter` mínimos; el
+  analizador reconoce este subconjunto.
 - **Plantillas de bloques variantes vanilla**: `DoorBlock`, `FenceBlock`,
   `FenceGateBlock`, `StairBlock`, `SlabBlock` y `WallBlock` se generan usando la
   plantilla vanilla equivalente (`BlockSetType`/`WoodType` cuando aplica), con
@@ -54,7 +56,8 @@ el generador están fijados a 26.4.1; **0.2.0 ya no soporta Minecraft 26.3**.
   `native-0342a42-*`, aviso previo a `horizon-launcher prepare` indicando que puede
   descargar de Mojang recursos de Minecraft 26.4.1, y nueva opción `--no-launch` para
   instalar y verificar sin abrir ventana imprimiendo cómo exportar
-  `FERROLOOM_GAME_CLASSPATH` y el comando `horizon-launcher play`.
+  `FERROLOOM_GAME_CLASSPATH` (desde un classpath y unos artefactos propios de la
+  instancia) y el comando `horizon-launcher play`.
 - **Versión 0.2.0** en `horizon-mod.toml`, `Cargo.toml`/`Cargo.lock`,
   `BRIDGE_VERSION`, script de instalación y documentación.
 - El análisis de `fabric.mod.json` tolera los saltos de línea literales que acepta
@@ -88,11 +91,24 @@ el generador están fijados a 26.4.1; **0.2.0 ya no soporta Minecraft 26.3**.
 - Las respuestas de comandos concurrentes se reutilizan por id en
   `tools/test_command_context.py` sin perder respuestas fuera de orden.
 - El descargador de librerías JVM reintenta fallos transitorios 429/5xx respetando
-  `Retry-After`.
+  `Retry-After` hasta el tope de espera de 60 s por intento.
+- `tools/sync_content_mods.py` convierte los fallos de preparación del generador
+  (por ejemplo, falta de la metadata local de Minecraft 26.4.1) en errores de ese mod
+  en vez de un `SystemExit` global: un paquete obsoleto se desactiva sin borrarse y
+  una sincronización posterior puede regenerarlo y reactivarlo. La nueva opción
+  `--fail-on-error` devuelve código 1 tras procesar todos los mods si alguno falló.
+- `tools/install_linux.sh` usa `--fail-on-error` al sincronizar contenido, de modo que
+  un fallo de sincronización aborta la instalación en vez de imprimir un comando de
+  juego como si estuviera completa.
+- `tools/install_linux.sh` guarda el classpath de juego y los artefactos de
+  `build/real-api-mod/` (adaptador y módulos de Fabric API) dentro de
+  `<game-dir>/ferroloom/` y `--no-launch` imprime la ruta propia de la instancia, de
+  modo que un rebuild posterior del checkout compartido no altera el arranque
+  diferido.
 
 ### Pruebas
 
-- Suite completa: 16 scripts `tools/test_*.py` con clases/recursos de 26.4.1, 47 tests
+- Suite completa: 18 scripts `tools/test_*.py` con clases/recursos de 26.4.1, 47 tests
   Rust, `cargo fmt`, `clippy`, `cargo horizon-mod check/build/check <hmod>` con
   `cargo-horizon-mod` del pin `0342a42`.
 - Juego headless 26.4.1 en instancia temporal nueva: bridge, `/floom hello`, recetas de
@@ -116,7 +132,11 @@ el generador están fijados a 26.4.1; **0.2.0 ya no soporta Minecraft 26.3**.
   `newwalls:calcite_slab` y `minecraft:oak_planks`), pero los mundos reales pueden
   tener contenido o mods no probados: haz una copia de seguridad de la instancia o de
   `saves/` antes de abrirla con 0.2.0. Los paquetes `.hmod` generados con reglas
-  anteriores se regeneran (`GENERATION_VERSION = 4`).
+  anteriores se regeneran (`GENERATION_VERSION = 4`). Si alguno falla al regenerarse,
+  el sincronizador desactiva su línea de `horizon-mods.txt`, conserva el `.hmod`
+  anterior en disco y sigue con los demás mods (el comando manual termina con código
+  0 y muestra un aviso): revisa el aviso y resuelve los paquetes fallidos antes de
+  abrir un mundo que dependa de ellos.
 - **Mods de versiones anteriores sin versión compatible con 26.4.1** (no probados en
   juego 26.4.1): Compressed Blocks (`1.0.4` solo declara 26.4 y el generador lo
   rechaza por `version: "unspecified"`; `1.0.3` es de 26.3), Unobtainable Blocks

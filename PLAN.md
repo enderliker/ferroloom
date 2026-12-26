@@ -5381,7 +5381,7 @@ La prueba con ventana se hizo después en la instancia nueva `ferroloom-264` (36
 repetirla sin tocar esa instancia ni mundos reales, usa otro nombre nuevo:
 
 ```sh
-cd /home/ender/projects/ferroloom
+cd /ruta/a/ferroloom
 
 # Opción A: crear una instancia NUEVA e instalar + abrir ventana.
 # Cambia mi-instancia-264 por un nombre que no exista en tu launcher.
@@ -5391,7 +5391,8 @@ cd /home/ender/projects/ferroloom
 # Opción B: instalar/verificar sin abrir ventana y arrancar después.
 ./tools/install_linux.sh --instance mi-instancia-264 --world Mundo264 \
   --mods-dir /tmp/opencode/fl-26.4.1/mods-2641 --no-launch
-export FERROLOOM_GAME_CLASSPATH="$(cat build/real-api-mod/game-classpath.txt)"
+# Usa la línea `export FERROLOOM_GAME_CLASSPATH=...` que imprime el script; apunta
+# al classpath propio de la instancia (`<game-dir>/ferroloom/game-classpath.txt`).
 horizon-launcher play --instance mi-instancia-264 --world Mundo264
 ```
 
@@ -5400,10 +5401,11 @@ probar solo los ejemplos del repo o pasa tu carpeta con los jars 26.4.1. Para in
 `ferroloom_content`, compila con `python3 tools/build_content_mod.py`, copia
 `examples/content-mod/build/ferroloom-content.jar` a `fabric-mods/` de la instancia y
 ejecuta `python3 tools/sync_content_mods.py --instance-dir <game-dir>` antes de abrirla.
-En la consola del juego: `/floom hello Ender`,
-`/recipe give @s craft_infested_blocks:infested_stone` y
-`/give @s newwalls:calcite_slab 1`. El script avisa antes de `prepare` si faltan
-recursos de Minecraft 26.4.1 (puede descargar de Mojang).
+En la consola del juego: `/floom hello Ender`, y solo si instalaste el mod
+correspondiente, `/recipe give @s craft_infested_blocks:infested_stone` (Craft Infested
+Blocks) y `/give @s newwalls:calcite_slab 1` (New Slabs, Stairs & Walls). El script
+avisa antes de `prepare` si faltan recursos de Minecraft 26.4.1 (puede descargar de
+Mojang).
 
 ### 36.8 No ejecutado en esta ronda
 

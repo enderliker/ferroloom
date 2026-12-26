@@ -30,7 +30,7 @@ reenvía los logs al `latest.log` de Horizon.
 - Bridge Java (`bridge/`) con Fabric Loader 0.20.1 sin Knot/Mixin, API Java
   `dev.ferroloom.api` para comandos y eventos de entrada/salida, ejecución limitada de
   `Item.use` para ítems Fabric y **contexto de jugador limitado en comandos Fabric**
-  (identidad, permisos y estadística `minecraft:play_time`).
+  (identidad, permisos y estadística `minecraft:play_time` cuando está disponible).
 - Mod Fabric de ejemplo (`examples/fabric-mod/`): `/floom hello <nombre>` y saludo al
   entrar al mundo.
 - Generación y sincronización de contenido Horizon a partir de mods Fabric
@@ -89,14 +89,17 @@ El script:
 2. Crea una **instancia nueva** (por defecto `ferroloom`) fijada a
    `nightly-2026-12-25-0342a42`. **Se niega a continuar si ya existe una instancia
    con ese nombre o id**, para no tocar mundos existentes.
-3. Descarga/verifica las dependencias Java, compila el bridge, el adaptador y el mod de
-   ejemplo, empaqueta `ferroloom.hmod`, lo instala en `horizon-native-mods/` de la
-   instancia, activa `mod.ferroloom:true` en `horizon-mods.txt` y compila la versión
-   nativa con el launcher. Si el mod nativo no queda activo, el script se detiene con un
-   error claro en vez de arrancar la versión base sin FerroLoom.
-4. Copia el runtime Java y el mod de ejemplo a la instancia y sincroniza el contenido de
-   `fabric-mods/` a `horizon-mods/`.
-5. Arranca Horizon con `horizon-launcher play --instance <instancia>` y las variables
+3. Descarga/verifica las dependencias Java y compila el bridge, el adaptador y el mod de
+   ejemplo.
+4. Copia el runtime Java y el mod de ejemplo a la instancia, sincroniza el contenido de
+   `fabric-mods/` a `horizon-mods/` y se detiene si algún mod falla o no se puede
+   generar, y guarda en `<game-dir>/ferroloom/` el classpath y los artefactos Java
+   propios de la instancia.
+5. Empaqueta `ferroloom.hmod`, lo instala en `horizon-native-mods/` de la instancia,
+   activa `mod.ferroloom:true` en `horizon-mods.txt` y compila la versión nativa con el
+   launcher. Si el mod nativo no queda activo, el script se detiene con un error claro
+   en vez de arrancar la versión base sin FerroLoom.
+6. Arranca Horizon con `horizon-launcher play --instance <instancia>` y las variables
    necesarias (`FERROLOOM_GAME_CLASSPATH`), salvo con `--headless` o `--no-launch`.
 
 En la verificación de 0.2.0 para 26.4.1 se ejecutó
@@ -148,7 +151,7 @@ Para repetirla, usa otra **instancia nueva** (el script se niega a reutilizar un
 existente):
 
 ```sh
-cd /home/ender/projects/ferroloom
+cd /ruta/a/ferroloom
 
 # Opción A: instalar y abrir la ventana directamente.
 # Cambia mi-instancia-264 por un nombre de instancia que no exista ya.
@@ -159,23 +162,25 @@ cd /home/ender/projects/ferroloom
 # Opción B: instalar sin abrir ventana y arrancar después.
 ./tools/install_linux.sh --instance mi-instancia-264 --world Mundo264 \
   --mods-dir /tmp/opencode/fl-26.4.1/mods-2641 --no-launch
-export FERROLOOM_GAME_CLASSPATH="$(cat build/real-api-mod/game-classpath.txt)"
+# Usa la línea `export FERROLOOM_GAME_CLASSPATH=...` que imprime el script; apunta
+# al classpath propio de la instancia (`<game-dir>/ferroloom/game-classpath.txt`).
 horizon-launcher play --instance mi-instancia-264 --world Mundo264
 ```
 
 `/tmp/opencode/fl-26.4.1/mods-2641` contiene los dos jars 26.4.1 probados (Craft
 Infested Blocks y New Slabs); si no está en tu máquina, pasa tu propia carpeta con
 `--mods-dir` o instala un mundo con solo los ejemplos del repo. Para añadir
-`ferroloom_content`, copia `examples/content-mod/build/ferroloom-content.jar` a
-`fabric-mods/` de la instancia y ejecuta
+`ferroloom_content`, compila el mod de ejemplo con `python3 tools/build_content_mod.py`,
+copia `examples/content-mod/build/ferroloom-content.jar` a `fabric-mods/` de la
+instancia y ejecuta
 `python3 tools/sync_content_mods.py --instance-dir <game-dir>` antes de abrirla (el
 script de instalación no lo copia por defecto). En el mundo nuevo, comprueba en la
 consola del juego:
 
 ```text
 /floom hello Ender
-/recipe give @s craft_infested_blocks:infested_stone   (si está Craft Infested Blocks)
-/give @s newwalls:calcite_slab 1                       (si está New Slabs)
+/recipe give @s craft_infested_blocks:infested_stone   (si está instalado Craft Infested Blocks)
+/give @s newwalls:calcite_slab 1                       (si está instalado New Slabs, Stairs & Walls)
 ```
 
 ## Añadir mods Fabric
@@ -193,9 +198,14 @@ Antes de abrir el juego, analiza el jar si quieres ver su compatibilidad estáti
 ```sh
 python3 tools/analyze_mod.py /ruta/al/mod.jar
 python3 tools/sync_content_mods.py --instance-dir <game-dir>
-export FERROLOOM_GAME_CLASSPATH="$(cat build/real-api-mod/game-classpath.txt)"
+export FERROLOOM_GAME_CLASSPATH="$(cat <game-dir>/ferroloom/game-classpath.txt)"
 horizon-launcher play --instance <instancia>
 ```
+
+El classpath de la instancia lo crea `tools/install_linux.sh` al instalar. En un clone
+de desarrollo manual puedes usar `build/real-api-mod/game-classpath.txt`, pero para
+una instancia ya instalada es mejor el archivo propio de la instancia porque no cambia
+si reconstruyes el checkout compartido.
 
 `analyze_mod.py` devuelve `compatible`, `parcial` o `no compatible` con sus motivos
 (códigos de salida 0, 1 y 2; 3 si el jar no se puede leer). Es un veredicto estático:
@@ -203,11 +213,13 @@ no garantiza que `onInitialize` termine bien en ejecución.
 
 La sincronización genera, valida, instala en `horizon-mods/` y activa en `horizon-mods.txt`
 solo lo que FerroLoom ha generado, conservando la versión anterior si un mod falla y
-retirando solo lo gestionado cuando quitas el jar. Los mods sin contenido Horizon se
-marcan como `skipped`; los que solo añaden comandos/eventos Java se ejecutan en el
-bridge. Lo que no se pueda representar se rechaza con un aviso en vez de instalar un
-paquete parcial. Si actualizas desde 0.1.0, la sincronización detecta los paquetes
-generados con reglas anteriores (`GENERATION_VERSION = 4`) y los regenera.
+retirando solo lo gestionado cuando quitas el jar. Si un paquete generado con reglas
+anteriores falla al regenerarse, conserva el archivo en disco para diagnóstico pero lo
+desactiva y avisa; el instalador se detiene ante cualquier mod fallido. Los mods sin
+contenido Horizon se marcan como `skipped`; los que solo añaden comandos/eventos Java se
+ejecutan en el bridge. Lo que no se pueda representar se rechaza con un aviso en vez de
+instalar un paquete parcial. Si actualizas desde 0.1.0, la sincronización detecta los
+paquetes generados con reglas anteriores (`GENERATION_VERSION = 4`) y los regenera.
 
 ## Mods probados con 0.2.0 (Minecraft 26.4.1)
 
@@ -301,9 +313,11 @@ Minecraft 26.4.1 dentro de Horizon (`0342a42`, Fabric Loader 0.20.1, Fabric API
   registradas se anuncian a Horizon y se ejecutan desde el juego. En 0.2, los comandos
   Fabric reciben un **contexto de jugador limitado**: nivel de permiso efectivo de la
   fuente (para `requires()`), UUID y nombre del jugador efectivo, su nivel de permiso
-  propio y la estadística `minecraft:play_time` en ticks. Con `execute as` la fuente y
-  el jugador efectivo se distinguen correctamente. Sin jugador (consola) el comando
-  recibe el error estándar de jugador ausente; nunca se inventa un `ServerPlayer`.
+  propio y la estadística `minecraft:play_time` en ticks cuando el host puede
+  proporcionarla (si no, se omite `playTimeTicks` y leerla da `UNSUPPORTED_CONTEXT`).
+  Con `execute as` la fuente y el jugador efectivo se distinguen correctamente. Sin
+  jugador (consola) el comando recibe el error estándar de jugador ausente; nunca se
+  inventa un `ServerPlayer`.
   `/floom` conserva su comprobación de jugador y su petición sin contexto.
 - **Comportamiento `Item.use` limitado (experimental)**: para ítems anunciados por el
   puente se ejecuta su `Item.use` Java real y se traducen solo las acciones diferidas
@@ -357,12 +371,12 @@ Minecraft 26.4.1 dentro de Horizon (`0342a42`, Fabric Loader 0.20.1, Fabric API
   `[a-z0-9_]{1,64}`. El namespace `c` solo se acepta en `data/c/tags/**` (no se declara
   en el manifiesto). Tampoco se cargan jars anidados ni librerías nativas.
 - **Contexto de comandos limitado**: solo identidad (UUID/nombre), niveles de permiso
-  vanilla de la fuente y del jugador, y la estadística `minecraft:play_time`. No se
-  modelan mundo, servidor, inventario, posición, dimensión, otras estadísticas,
-  recetas, advancements, datos persistentes ni efectos laterales de comandos; los
-  accesos no modelados fallan con `UNSUPPORTED_CONTEXT` (o el error estándar del mod
-  si no hay jugador) sin tumbar el bridge ni inventar valores. Los handles de jugador/
-  estadísticas retenidos tras terminar la invocación también fallan con
+  vanilla de la fuente y del jugador, y la estadística `minecraft:play_time` cuando
+  está disponible. No se modelan mundo, servidor, inventario, posición, dimensión,
+  otras estadísticas, recetas, advancements, datos persistentes ni efectos laterales de
+  comandos; los accesos no modelados fallan con `UNSUPPORTED_CONTEXT` (o el error
+  estándar del mod si no hay jugador) sin tumbar el bridge ni inventar valores. Los
+  handles de jugador/estadísticas retenidos tras terminar la invocación también fallan con
   `UNSUPPORTED_CONTEXT`. Los nodos de permiso tipados propios de Horizon no se pueden
   representar en Java (`PermissionSet` solo cubre los niveles de permiso vanilla).
 - **Sin servidor dedicado**: 0.2 es lado cliente sobre el servidor integrado.

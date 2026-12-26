@@ -215,7 +215,17 @@ if [[ -n "$MODS_DIR" ]]; then
 fi
 
 echo "==> Sincronizando contenido de mods Fabric a horizon-mods/"
-python3 "$ROOT/tools/sync_content_mods.py" --instance-dir "$GAME_DIR"
+if ! python3 "$ROOT/tools/sync_content_mods.py" --instance-dir "$GAME_DIR" --fail-on-error; then
+  die "la sincronización de contenido falló; revisa los errores anteriores y corrige o retira el mod que falla antes de completar la instalación"
+fi
+
+echo "==> Guardando el classpath de juego propio de la instancia"
+python3 "$ROOT/tools/install_game_classpath.py" \
+  --instance-dir "$GAME_DIR" --source "$GAME_CLASSPATH_FILE"
+INSTANCE_GAME_CLASSPATH_FILE="$GAME_DIR/ferroloom/game-classpath.txt"
+[[ -s "$INSTANCE_GAME_CLASSPATH_FILE" ]] \
+  || die "no se generó el classpath de juego de la instancia: $INSTANCE_GAME_CLASSPATH_FILE"
+export FERROLOOM_GAME_CLASSPATH="$(<"$INSTANCE_GAME_CLASSPATH_FILE")"
 
 echo "==> Empaquetando e instalando el mod nativo en la instancia"
 STAGE="$ROOT/build/native-project"
@@ -410,8 +420,8 @@ if [[ -n "$WORLD" ]]; then
 fi
 if (( NO_LAUNCH )); then
   echo "==> Instalación completada sin abrir la ventana: $GAME_DIR"
-  echo "    Para probar con ventana:"
-  printf '      export FERROLOOM_GAME_CLASSPATH="$(cat %q)"\n' "$GAME_CLASSPATH_FILE"
+  echo "    Para probar con ventana (el classpath pertenece a esta instancia):"
+  printf '      export FERROLOOM_GAME_CLASSPATH="$(cat %q)"\n' "$INSTANCE_GAME_CLASSPATH_FILE"
   printf '      horizon-launcher'
   printf ' %q' "${PLAY_ARGS[@]}"
   printf '\n'
