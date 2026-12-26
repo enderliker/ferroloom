@@ -4764,3 +4764,79 @@ de salida 0):
 - **`forceSolidOn` de los muros**: los muros usan la plantilla `cobblestone_wall`
   (que ya tiene `forceSolidOn` en el pin); no se emite propiedad extra y el mundo abre
   sin errores de datapack ni de bloques.
+
+## 33. Tarea 23: preparación de la versión 0.2.0
+
+Fecha: 2026-12-26. Sin funciones nuevas. Rama `release/0.2.0` creada desde `master`
+(`f470934`) sin tocar la etiqueta `v0.1.0` ni el pin de Horizon (`c666da0`).
+
+### 33.1 Manifiestos, changelog y documentación
+
+- Versión `0.2.0` en `horizon-mod.toml`, `Cargo.toml`, `Cargo.lock` (paquete
+  `mod-ferroloom`), `BRIDGE_VERSION` de `Bridge.java` y textos de versión de
+  `tools/install_linux.sh`.
+- Nuevo `CHANGELOG.md` con 0.2.0 (contexto de jugador en comandos, variantes de bloque
+  vanilla, `forceSolidOn` heredado de plantilla, normalización de loot tables legacy,
+  analizador y sincronización) y 0.1.0.
+- `README.md` actualizado a 0.2.0: mods probados separando lo comprobado con ventana
+  (solo resultados de 0.1.0, no repetidos con ventana en 0.2.0) de lo comprobado sin
+  ventana (`--headless` en instancias temporales), alcance y límites de 0.2; se indica
+  que `install_linux.sh --headless` se verificó desde un clon limpio y que la ruta
+  interactiva con ventana no se ejecutó en esta verificación.
+- `docs/development.md` (47 tests Rust, versión 0.2.0, pruebas de CI actualizadas) y
+  `THIRD_PARTY_NOTICES.md` (tabla de mods probados al día).
+
+### 33.2 `tools/install_linux.sh` desde un clon limpio
+
+Clon limpio de la rama `release/0.2.0` (`0e3b218`), con launcher home, `HORIZON_HOME`
+y `XDG_*` temporales aislados (sin tocar instancias ni mundos reales):
+
+```sh
+./tools/install_linux.sh --instance fl-release-020 --world FL020Test --headless
+```
+
+Resultado: exit 0 tras crear la instancia nueva y compilar/instalar el nativo
+`native-c666da0-9836565ca91d`; `sync: 0 generated, 0 unchanged, 1 skipped, 0 removed,
+0 failed`; el cliente abrió `FL020Test`, `latest.log` muestra `bridge hello:
+protocol=6 bridge=0.2.0` y `bridge ready (mods=1)`, y el crash report (timeout
+conocido) lista `Native Mods: ferroloom 0.2.0, horizon_inventory 0.1.0`. La ruta con
+ventana (`horizon-launcher play`) no se ejecutó.
+
+### 33.3 Actualización desde 0.1.0 en una instancia temporal
+
+Instancia temporal nueva `fl-upgrade-010` creada con un clon limpio de `v0.1.0`
+(`c832e54`) mediante `./tools/install_linux.sh --instance fl-upgrade-010 --world
+UpgradeBase --mods-dir <mods> --headless`, con los jars de Compressed Blocks 1.0.3,
+Craft Infested Blocks 1.0.0, Unobtainable Blocks 1.4.0+mc26.3, Stacked Blocks
+26.09.15-26.3-fabric y `ferroloom_content` (más el mod de ejemplo). El estado
+generado por 0.1.0 no tenía `generator_version`.
+
+- En el mundo `UpgradeBase` se colocaron con `--headless` y el arnés de comandos los
+  bloques `ferroloom_content:ruby_ore` y `stackedblocks:stacked_stone_blocks` usando
+  `use_block`; ambas comprobaciones `/execute if block` pasaron antes de actualizar.
+- Actualización: `tools/install_dev.py` del clon 0.2.0, `tools/sync_content_mods.py`
+  del clon 0.2.0 y compilación/instalación del nativo 0.2.0
+  (`native-c666da0-9836565ca91d`) sobre la misma instancia. El sync informó
+  `5 generated, 0 unchanged, 1 skipped, 0 removed, 0 failed`: los 5 paquetes
+  generados pasaron a `generator_version = 3` y cambiaron de SHA-256 (regenerados);
+  `ferroloom-example` siguió `skipped`.
+- Al reabrir `UpgradeBase` con 0.2.0 (`--headless`, exit 0), el log mostró
+  `bridge hello: protocol=6 bridge=0.2.0`, `bridge ready (mods=6)`, `entrypoint ok` de
+  los mods, `Welcome, Player90638!`, `Horizon: content from 7 mod(s)` y el aviso
+  esperado de que el mundo se guardó con `ferroloom 0.1.0`; sin errores de datapack ni
+  de loot tables. Las dos comprobaciones `/execute if block` de los bloques colocados
+  pasaron (tras `/tp @s 2.5 100 0.5` en la comprobación final), `/give @s
+  compressed_blocks:compressed_stone` funcionó, `/recipe give @s
+  craft_infested_blocks:infested_stone` desbloqueó la receta en la primera apertura
+  posterior y `/floom hello Ender` fue recibido por `ferroloom-example`.
+
+### 33.4 Pruebas locales
+
+- `cargo +1.99.1 test --offline`: 47 tests pasan; `cargo +1.99.1 fmt -- --check` y
+  `cargo +1.99.1 clippy --offline --all-targets -- -D warnings` limpios;
+  `bash -n tools/install_linux.sh` limpio.
+- `python3 tools/ci_python_tests.py`: `test_bridge.py` (8 tests), `test_fetch_jvm_libs.py`
+  (5 tests) y `test_loot_tables.py` pasan; los 13 tests que requieren Minecraft local
+  se muestran como omitidos.
+- `python3 tools/test_block_variants.py`, `python3 tools/test_command_context.py` y
+  `python3 tools/test_sync_content_mods.py`: pasan tras los cambios de versión.

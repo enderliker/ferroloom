@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# FerroLoom 0.1.0: install into a new Horizon instance on Linux and launch it.
+# FerroLoom 0.2.0: install into a new Horizon instance on Linux and launch it.
 #
 # Crea una instancia NUEVA (no modifica instancias ni mundos existentes), compila el
 # bridge y el mod nativo, instala el runtime Java y el mod de ejemplo, sincroniza el
@@ -20,7 +20,7 @@ usage() {
   cat <<'EOF'
 Uso: ./tools/install_linux.sh [opciones]
 
-Instala FerroLoom 0.1.0 en una instancia nueva de Horizon y la arranca.
+Instala FerroLoom 0.2.0 en una instancia nueva de Horizon y la arranca.
 
 Opciones:
   --instance NOMBRE   Nombre de la instancia nueva (por defecto: ferroloom).

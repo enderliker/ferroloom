@@ -134,10 +134,12 @@ The Apache Software Foundation (http://www.apache.org/).
 Estos jars se probaron en instancias temporales y solo se referencian en la
 documentación; no están en el repositorio ni en el historial de git.
 
-| Mod | Versión | Licencia | Resultado con FerroLoom 0.1.0 |
+| Mod | Versión | Licencia | Resultado con FerroLoom |
 |---|---|---|---|
-| Compressed Blocks | 1.0.3 | CC0-1.0 | Compatible: ítems y recetas funcionan |
-| Craft Infested Blocks | 1.0.0 | MIT | Compatible: recetas y advancements funcionan |
-| Simple Playtime Command | 1.1.0+mc26.3 | MIT | Parcial: comando registrado, falla sin jugador real |
-| Unobtainable Blocks | 1.4.0+mc26.3 | MIT | Compatible: 7 `BlockItem` de bloques vanilla colocan |
-| Stacked Blocks | 26.09.15-26.3-fabric | MIT | Parcial: bloques, recetas y pestaña propios funcionan; se omiten dos archivos del namespace `minecraft` |
+| Compressed Blocks | 1.0.3 | CC0-1.0 | Compatible: ítems y recetas funcionan (con ventana en 0.1.0; headless en 0.1.0; regenerado al actualizar a 0.2.0) |
+| Craft Infested Blocks | 1.0.0 | MIT | Compatible: recetas y advancements funcionan (con ventana en 0.1.0; headless en 0.1.0) |
+| Simple Playtime Command | 1.1.0+mc26.3 | MIT | 0.1.0 parcial (fallaba sin jugador real); 0.2.0 compatible en headless: `/playtime` funciona |
+| Unobtainable Blocks | 1.4.0+mc26.3 | MIT | Compatible: 7 `BlockItem` de bloques vanilla colocan (con ventana en 0.1.0; headless en 0.1.0) |
+| Stacked Blocks | 26.09.15-26.3-fabric | MIT | Parcial: bloques, recetas y pestaña propios funcionan; se omiten dos archivos del namespace `minecraft` (con ventana en 0.1.0; headless en 0.1.0) |
+| New Slabs, Stairs & Walls | 2.0.23 | MIT | Parcial (0 bloqueos): 66 bloques y 13 losas dobles funcionan en headless con 0.2.0 |
+| MoreBricks | 2.0.0+26.3 | MIT | Parcial: 12 bloques, 45 recetas y drops funcionan en headless con 0.2.0 |

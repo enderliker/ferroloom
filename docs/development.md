@@ -101,7 +101,7 @@ Resultados esperados:
 - `tools/test_resource_loader.py`: `Resource loader bridge test passed.`
 - `tools/test_vanilla_block_item.py`: `Vanilla BlockItem generation test passed.`
 - `tools/test_sounds_custom_tab.py`: `Block sounds and custom creative tab test passed.`
-- `cargo test`: 45 tests pasan. Los tests de integración
+- `cargo test`: 47 tests pasan. Los tests de integración
   `full_flow_with_example_mod_logs_and_shuts_down_cleanly`,
   `full_flow_command_round_trip_with_example_mod` y
   `full_flow_player_join_event_before_ready_with_example_mod` lanzan la JVM real y
@@ -109,7 +109,7 @@ Resultados esperados:
   `build/bridge/ferroloom-bridge.jar`, `examples/fabric-mod/build/ferroloom-example.jar`).
 - `cargo horizon-mod build`: `Built ./target/horizon-mod/ferroloom.hmod`.
 - `cargo horizon-mod check target/horizon-mod/ferroloom.hmod`: reporta
-  `ferroloom 0.1.0 (native-mod, format native-1/c666da0.../4b21053b..., for 26.3)`.
+  `ferroloom 0.2.0 (native-mod, format native-1/c666da0.../4b21053b..., for 26.3)`.
 
 Si las dependencias de Cargo ya están en caché, se puede añadir `--offline` a los
 comandos de Cargo.
@@ -200,7 +200,7 @@ Notas:
 - El cliente headless con `--timeout-seconds` termina con código 1 y genera un crash
   report en `player/crash-reports/`; es la limitación conocida. Antes de terminar debe
   haber abierto el mundo y volcado las líneas de `[ferroloom]` en `latest.log`.
-- El crash report debe listar `Native Mods: ferroloom 0.1.0, horizon_inventory 0.1.0`.
+- El crash report debe listar `Native Mods: ferroloom 0.2.0, horizon_inventory 0.1.0`.
 
 ## Integración continua (GitHub Actions)
 
@@ -236,13 +236,15 @@ Minecraft o como omitido con su motivo; si aparece un test nuevo sin clasificar,
 falla. Además deja la lista en el log y en el resumen del job. En la actualidad:
 
 - Se ejecutan `tools/test_bridge.py` (bridge Java, Fabric Loader y jars de
-  `runtime/`, sin clases de Minecraft) y `tools/test_fetch_jvm_libs.py` (reintentos,
-  backoff y `Retry-After` del descargador con un servidor HTTP local).
+  `runtime/`, sin clases de Minecraft), `tools/test_fetch_jvm_libs.py` (reintentos,
+  backoff y `Retry-After` del descargador con un servidor HTTP local) y
+  `tools/test_loot_tables.py` (normalización de loot tables legacy y rechazo de
+  condiciones/funciones no soportadas).
 - Se omiten, sin ejecutarlas ni marcarlas como aprobadas, porque necesitan una
   instalación local de Minecraft 26.3 para compilar o ejecutar contra sus clases:
-  `test_access_widener.py`, `test_command_context.py`, `test_content_generation.py`,
-  `test_item_use.py`, `test_mod_analysis.py`, `test_omitted_references.py`,
-  `test_real_api.py`,
+  `test_access_widener.py`, `test_block_variants.py`, `test_command_context.py`,
+  `test_content_generation.py`, `test_item_use.py`, `test_mod_analysis.py`,
+  `test_omitted_references.py`, `test_real_api.py`,
   `test_registry_registration.py`, `test_resource_loader.py`,
   `test_sounds_custom_tab.py`, `test_sync_content_mods.py` y
   `test_vanilla_block_item.py`.
@@ -254,7 +256,7 @@ Esas pruebas se siguen ejecutando localmente con la suite completa descrita arri
 ```text
 .github/workflows/      # ci.yml (push/PR) y release.yml (etiquetas v*, borrador)
 horizon-mod.toml        # manifiesto Horizon: id ferroloom, side both, pin c666da0 / 26.3
-Cargo.toml / Cargo.lock # mod nativo Rust mod-ferroloom
+Cargo.toml / Cargo.lock # mod nativo Rust mod-ferroloom 0.2.0
 src/                    # lib.rs, config.rs, ipc.rs, bridge.rs, actions.rs y tests Rust
 bridge/                 # bridge Java (protocolo NDJSON, launcher sin Knot/Mixin)
 examples/fabric-mod/    # mod Fabric de ejemplo (ferroloom-example)

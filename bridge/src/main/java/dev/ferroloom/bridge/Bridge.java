@@ -63,7 +63,7 @@ import org.slf4j.LoggerFactory;
  * FerroLoom NDJSON protocol on stdout.
  */
 final class Bridge {
-    static final String BRIDGE_VERSION = "0.1.0";
+    static final String BRIDGE_VERSION = "0.2.0";
     static final int PROTOCOL_VERSION = 6;
     static final String GAME_CLASSPATH_ENV = "FERROLOOM_GAME_CLASSPATH";
     static final String CONTENT_REPORT_ENV = "FERROLOOM_CONTENT_REPORT";
