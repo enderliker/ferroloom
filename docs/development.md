@@ -124,17 +124,30 @@ El script `tools/install_linux.sh` automatiza estos pasos. Para hacerlo a mano:
    horizon-launcher instance version ferroloom nightly-2026-12-20-c666da0
    horizon-launcher prepare --version nightly-2026-12-20-c666da0
    ```
-2. **Compilar el mod nativo** en una carpeta plana (en el workspace de desarrollo, los
-   checkouts de referencia ignorados en la raíz hacen fallar el empaquetador si se
-   apunta a la raíz; el script hace la copia plana por ti):
+2. **Empaquetar e instalar el mod nativo** desde una carpeta plana (en el workspace de
+   desarrollo, los checkouts de referencia ignorados en la raíz hacen fallar el
+   empaquetador si se apunta a la raíz; el script hace la copia plana por ti). El
+   launcher solo elige la versión nativa si el `.hmod` está en
+   `<game-dir>/horizon-native-mods/` y `mod.ferroloom:true` está en
+   `<game-dir>/horizon-mods.txt`; si solo se pasa la carpeta a `native-build`, la
+   compilación existe pero `play` vuelve a la versión base sin FerroLoom.
+   (`horizon-launcher instance list --json` muestra el `home` de la instancia):
    ```sh
-   horizon-launcher native-build <carpeta-plana> \
+   cd <carpeta-plana>
+   cargo horizon-mod check
+   cargo horizon-mod build
+   cargo horizon-mod check target/horizon-mod/ferroloom.hmod
+   mkdir -p <game-dir>/horizon-native-mods
+   cp target/horizon-mod/ferroloom.hmod <game-dir>/horizon-native-mods/ferroloom.hmod
+   # añadir (o actualizar) la línea mod.ferroloom:true en <game-dir>/horizon-mods.txt
+   cd <repo>
+   horizon-launcher native-build \
      --instance ferroloom \
      --version nightly-2026-12-20-c666da0 \
      --trust-native-code --verbose
    ```
 3. **Instalar el runtime Java y el mod de ejemplo** en el directorio de juego de la
-   instancia (`horizon-launcher instance list --json` muestra su `home`):
+   instancia:
    ```sh
    python3 tools/install_dev.py --instance-dir <game-dir>
    ```
@@ -167,8 +180,9 @@ instalación de PrismLauncher/MultiMC o desde el launcher oficial con
   --prepare --prism-dir <prism-dir> --output <resources>
 ```
 
-Con el mod nativo ya instalado con `horizon-launcher native-build` y el runtime Java
-instalado en un `game-dir` scratch:
+Con el mod nativo ya instalado en la instancia (`horizon-native-mods/ferroloom.hmod` y
+`mod.ferroloom:true` en `horizon-mods.txt`) y compilado con `horizon-launcher
+native-build`, y el runtime Java instalado en un `game-dir` scratch:
 
 ```sh
 RUN=/tmp/ferroloom-headless

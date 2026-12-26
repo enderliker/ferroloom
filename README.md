@@ -88,7 +88,10 @@ El script:
    `nightly-2026-12-20-c666da0`. **Se niega a continuar si ya existe una instancia
    con ese nombre o id**, para no tocar mundos existentes.
 3. Descarga/verifica las dependencias Java, compila el bridge, el adaptador y el mod de
-   ejemplo, y compila e instala el mod nativo en la instancia.
+   ejemplo, empaqueta `ferroloom.hmod`, lo instala en `horizon-native-mods/` de la
+   instancia, activa `mod.ferroloom:true` en `horizon-mods.txt` y compila la versión
+   nativa con el launcher. Si el mod nativo no queda activo, el script se detiene con un
+   error claro en vez de arrancar la versión base sin FerroLoom.
 4. Copia el runtime Java y el mod de ejemplo a la instancia y sincroniza el contenido de
    `fabric-mods/` a `horizon-mods/`.
 5. Arranca Horizon con `horizon-launcher play --instance <instancia>` y las variables
@@ -323,9 +326,13 @@ Minecraft 26.3 dentro de Horizon (`c666da0`, Fabric Loader 0.20.1, Fabric API
 
 ## Solución de problemas
 
-- **Ver el log**: `horizon-launcher logs --instance <instancia> --lines 100` o el
-  fichero `<game-dir>/logs/latest.log`. Deben aparecer líneas `[ferroloom]` como
-  `mod discovered`, `entrypoint ok` y `bridge ready`.
+- **Ver el log**: para una instancia propia abre `<game-dir>/logs/latest.log` (el
+  `home` de la instancia sale en `horizon-launcher instance list --json`). Deben
+  aparecer líneas `[ferroloom]` como `mod discovered`, `entrypoint ok` y `bridge ready`.
+  `horizon-launcher logs --lines 100` solo lee el log de la instancia por defecto
+  (`~/.local/share/horizon`) y no acepta `--instance`; para una instancia propia lee su
+  fichero directamente (o `horizon-launcher logs --launcher --lines 100` para el log
+  del launcher).
 - **Java**: si el bridge no encuentra Java, define `FERROLOOM_JAVA=/ruta/a/java`.
 - **Rutas de mods/runtime**: para desarrollo se pueden sobrescribir
   `FERROLOOM_BRIDGE_DIR`, `FERROLOOM_FABRIC_MODS` y `FERROLOOM_JAVA`; en uso normal no

@@ -56,6 +56,14 @@ el contexto de jugador en comandos y las variantes de bloque vanilla ya integrad
 
 ### Corregido
 
+- `tools/install_linux.sh` instala `ferroloom.hmod` en `horizon-native-mods/` de la
+  instancia, activa `mod.ferroloom:true` en `horizon-mods.txt` y compila la versión
+  nativa con `horizon-launcher native-build --instance`, de modo que
+  `horizon-launcher play` elige la versión nativa con FerroLoom en vez de volver a la
+  versión base sin el mod. El script comprueba que el mod nativo ha quedado activo y
+  falla con un mensaje claro si no es así.
+- Documentación: el README ya no usa `horizon-launcher logs --instance` (esa opción
+  no existe); indica leer `<game-dir>/logs/latest.log` para una instancia propia.
 - `ContextPlayer.getId()` y los handles de jugador/estadísticas retenidos tras la
   invocación fallan con `UNSUPPORTED_CONTEXT` en vez de leer datos de otra petición.
 - Las respuestas de comandos concurrentes se reutilizan por id en

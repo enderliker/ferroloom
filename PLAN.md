@@ -4840,3 +4840,64 @@ generado por 0.1.0 no tenía `generator_version`.
   se muestran como omitidos.
 - `python3 tools/test_block_variants.py`, `python3 tools/test_command_context.py` y
   `python3 tools/test_sync_content_mods.py`: pasan tras los cambios de versión.
+
+## 34. Incidencia de `horizon-launcher play`: el mod nativo no se cargaba con ventana
+
+Fecha: 2026-12-26. Rama `release/0.2.0`, sin publicar ni etiquetar. El usuario probó
+con ventana `./tools/install_linux.sh --instance prueba-020 --world Prueba020
+--mods-dir ...`: los bloques de contenido cargaban, pero no había saludo, `/floom` ni
+`/playtime`, y `prueba-020/logs/latest.log` no tenía líneas `[ferroloom]`.
+
+### 34.1 Causa comprobada
+
+- La instancia `prueba-020` estaba fijada a `native-c666da0-9836565ca91d`, cuyo
+  `native-mods.json` sí contenía `ferroloom 0.2.0` y `libmod_ferroloom.so`. Pero la
+  instancia **no tenía** `<game-dir>/horizon-native-mods/ferroloom.hmod` ni la línea
+  `mod.ferroloom:true` en `horizon-mods.txt` (solo los mods de contenido).
+- En el launcher (`horizon/launcher/src/instances.rs::resolve_version`), si no hay
+  ningún mod nativo instalado y activado en la instancia, la versión nativa se sustituye
+  por su versión base (`unmodded_base`). Así `horizon-launcher play --instance
+  prueba-020` ejecutó el binario base
+  `versions/nightly-2026-12-20-c666da0/horizon-client` (215 564 728 bytes, sin
+  `native-mods.json` ni `libmod_ferroloom.so`), no el nativo
+  `versions/native-c666da0-9836565ca91d/horizon-client` (1 132 520 bytes); por eso el
+  log mostraba `Horizon Nightly 2026-12-20 · c666da0` y ninguna línea `[ferroloom]`.
+  `horizon-launcher mods list --instance prueba-020 --json` devolvía `[]`.
+- La ruta `--headless` de `install_linux.sh` invocaba directamente el binario nativo de
+  `versions/native-.../horizon-client` con `--headless`, saltándose la resolución del
+  launcher; por eso sí cargaba FerroLoom (`bridge hello: protocol=6 bridge=0.2.0`).
+- `tools/install_linux.sh` llamaba a `horizon-launcher native-build <carpeta>`, que
+  compila y selecciona la versión nativa pero no instala el `.hmod` en
+  `horizon-native-mods/` ni activa `mod.ferroloom:true` en la instancia.
+
+### 34.2 Corrección
+
+- `tools/install_linux.sh`: construye `ferroloom.hmod` con `cargo horizon-mod build`,
+  lo valida, lo copia a `<game-dir>/horizon-native-mods/ferroloom.hmod`, activa
+  `mod.ferroloom:true` en `horizon-mods.txt` y llama a `horizon-launcher native-build`
+  sin carpeta (compila los mods nativos instalados y activados de la instancia). Antes
+  de arrancar comprueba que el `.hmod` está instalado, `mod.ferroloom:true` está
+  activo, la versión de la instancia es nativa, su `native-mods.json` incluye
+  `ferroloom` con la versión del manifiesto y existe la librería nativa; si algo falla
+  aborta con un mensaje claro.
+- `README.md`: corregida la ayuda de logs; `horizon-launcher logs --instance` no existe.
+  Para una instancia propia hay que leer `<game-dir>/logs/latest.log`;
+  `horizon-launcher logs` solo lee la instancia por defecto y `--launcher` el log del
+  launcher. Actualizados los pasos del script y `docs/development.md` (instalación
+  manual del `.hmod` y su activación) y `CHANGELOG.md`.
+
+### 34.3 Verificación
+
+- En launcher home, `HORIZON_HOME` y `XDG_*` temporales aislados (sin tocar otras
+  instancias ni mundos del usuario),
+  `./tools/install_linux.sh --instance fl-fix-020 --world Fix020 --headless` terminó con
+  exit 0: creó `horizon-native-mods/ferroloom.hmod`, dejó `mod.ferroloom:true` en
+  `horizon-mods.txt`, compiló `native-c666da0-80cc37d7cbb8` (con `ferroloom 0.2.0` en
+  `native-mods.json` y `libmod_ferroloom.so`), y el log mostró `bridge hello:
+  protocol=6 bridge=0.2.0` y `bridge ready (mods=1)`; el crash report listó
+  `Native Mods: ferroloom 0.2.0, horizon_inventory 0.1.0`.
+- La comprobación de fallo ejecutada en solo lectura contra `prueba-020` (sin
+  modificarla) devolvió exit 1 con el mensaje claro: `el mod nativo ferroloom no ha
+  quedado activo en la instancia 'prueba-020': falta el paquete
+  .../horizon-native-mods/ferroloom.hmod`.
+- `bash -n tools/install_linux.sh` limpio.
