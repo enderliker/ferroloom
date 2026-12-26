@@ -2,6 +2,59 @@
 
 Todos los cambios relevantes de FerroLoom se registran en este archivo.
 
+## [Unreleased]
+
+### Cambiado
+
+- **Minecraft 26.4.1 con Horizon `0342a42`** (`nightly-2026-12-25-0342a42`, commit
+  `0342a42bd8279d6d5ba4b06ef6f3271b797f5667`): `horizon-mod.toml`, SDK de Cargo y
+  workflows actualizados; Fabric API fijada a `0.170.1+26.4.1` (SHA-256
+  `f12968c58ba86ada3840f3cab59db7e695974498b7aa85f7b8c759201a1f977b`); Fabric Loader
+  sigue en `0.20.1` y Java en 25.
+- **Adaptador de APIs reales**: sonidos de bloque mediante `BlockSoundSet`/
+  `BlockSoundSets` (mismo conjunto del bloque vanilla, nunca se sustituye el sonido en
+  silencio; `noSound` o conjuntos no representables se omiten con aviso), plantilla de
+  puerta por identidad de `BlockSetType`, constructor de 8 argumentos de `ServerLevel`
+  en `JavaItemContext` y fallback explícito para el registro data-driven
+  `DISPENSE_BEHAVIOR`.
+- **Generador y sincronización**: `GENERATION_VERSION = 4` regenera los `.hmod`
+  anteriores; el analizador acepta `BlockItemId` y el generador rechaza bloques con
+  `noSound` sin inventar un sonido; la fixture de variantes cubre losa simple/doble en
+  mundo headless 26.4.1.
+- **Instalador (`tools/install_linux.sh`)**: pin `0342a42`/26.4.1, prefijo nativo
+  `native-0342a42-*`, aviso previo a `horizon-launcher prepare` indicando que puede
+  descargar de Mojang recursos de Minecraft 26.4.1, y nueva opción `--no-launch` para
+  instalar y verificar sin abrir ventana imprimiendo el comando de arranque con
+  `FERROLOOM_GAME_CLASSPATH`.
+
+### Corregido
+
+- `tools/install_linux.sh` comprueba `.installed` directamente en lugar de barrer todas
+  las versiones instaladas con `versions --installed`, evitando fallos durante la
+  instalación (commit aparte `547fc89`).
+
+### Pruebas
+
+- Suiten completa: 16 scripts `tools/test_*.py` con clases/recursos de 26.4.1, 47 tests
+  Rust, `cargo fmt`, `clippy`, `cargo horizon-mod check/build/check <hmod>` con
+  `cargo-horizon-mod` del pin `0342a42`.
+- Juego headless 26.4.1 en instancia temporal nueva: bridge, `/floom hello`, recetas de
+  Craft Infested Blocks y 5 bloques variantes de New Slabs (colocación, rotura, drop);
+  mundo temporal creado en 26.3 actualizado sin perder bloques colocados.
+- Instalador probado en entorno aislado con `--no-launch` y aviso de descarga de
+  Minecraft verificado antes de `prepare`. **No se ejecutó la ruta con ventana ni la
+  rama `--headless` del instalador.** Resultados y comandos para probar con ventana en
+  `PLAN.md` §36 y `README.md`.
+
+### Notas de compatibilidad
+
+- La versión pública sigue siendo `0.2.0`; no se creó release, etiqueta ni push.
+- Mods probados con versión 26.4.1: Craft Infested Blocks `1.0.0` (Modrinth
+  `1.0.0+mod`) y New Slabs, Stairs & Walls `2.0.23` (Modrinth `2.0.23+fabric-26.4`).
+  Compressed Blocks (`1.0.4` solo 26.4 y rechazado
+  por `version: unspecified`), Unobtainable Blocks, Stacked Blocks, Simple Playtime
+  Command y MoreBricks no tienen versión 26.4.1 y no se probaron en 26.4.1.
+
 ## [0.2.0] - 2026-12-26
 
 Versión sin funciones nuevas respecto a `master` en el momento de la release: recoge

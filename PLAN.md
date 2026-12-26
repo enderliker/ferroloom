@@ -5251,3 +5251,161 @@ adaptador.** Comprobado en frío:
 - Decidir si se sube `GENERATION_VERSION` y si se actualiza la versión pública sigue
   siendo `0.2.0` (la meta pedida) o se cambia el número de versión; no se toca hasta
   que el usuario lo confirme.
+
+## 36. Rama `feat/26.4.1`: port completado, pruebas y resultados
+
+Rama creada desde `release/0.2.0` (`38dc662`). Se mantiene la versión pública `0.2.0`
+y no se hizo push, etiqueta ni release.
+
+### 36.1 Pines, SDK y compilación Rust
+
+- `horizon-mod.toml`: `game = "26.4.1"`, `horizon =
+  "0342a42bd8279d6d5ba4b06ef6f3271b797f5667"`, `api = "0.2"`, formato de paquete 6.
+- Se instaló `cargo-horizon-mod` del commit `0342a42...` y se descargó/verificó el SDK
+  `0342a42` (`nightly-2026-12-25-0342a42`).
+- Con Rust `1.99.1`: `cargo fmt -- --check`, `cargo clippy --offline --all-targets --
+  -D warnings` y `cargo test --offline` (47 tests) pasan.
+- En una copia plana (`/tmp/opencode/fl-26.4.1/stage`, sin checkouts de referencia en
+  la raíz): `cargo horizon-mod check`, `cargo horizon-mod build` y
+  `cargo horizon-mod check target/horizon-mod/ferroloom.hmod` pasan. El reporte del
+  pin es `ferroloom 0.2.0 (native-mod, format
+  native-1/0342a42bd8279d6d5ba4b06ef6f3271b797f5667/4b21053b491513f3991272cca1898e39889de06c, for 26.4.1)`.
+- Fabric API fijada a `0.170.1+26.4.1` (SHA-256
+  `f12968c58ba86ada3840f3cab59db7e695974498b7aa85f7b8c759201a1f977b`); Fabric Loader
+  `0.20.1`; Java 25.
+- Adaptador Java: `BlockSoundSet`/`BlockSoundSets` mapeados al bloque vanilla con el
+  mismo conjunto (sin sustituir sonidos; `noSound`/conjuntos desconocidos se omiten con
+  aviso), plantilla de puerta por identidad de `BlockSetType`, constructor 26.4.1 de
+  `ServerLevel` en `JavaItemContext` y fallback explícito para `DISPENSE_BEHAVIOR`.
+
+### 36.2 Pruebas automáticas
+
+Con `FERROLOOM_HORIZON_CLIENT` y `FERROLOOM_HORIZON_RESOURCES` apuntando al entorno
+aislado de 26.4.1, pasan los 16 scripts `tools/test_*.py`:
+
+- `test_access_widener.py`, `test_command_context.py`, `test_content_generation.py`,
+  `test_item_use.py`, `test_loot_tables.py`, `test_mod_analysis.py`,
+  `test_omitted_references.py`, `test_real_api.py`, `test_registry_registration.py`,
+  `test_resource_loader.py`, `test_sounds_custom_tab.py`, `test_sync_content_mods.py`
+  y `test_vanilla_block_item.py`.
+- `test_block_variants.py`: además de generar y analizar la fixture, abre un mundo
+  headless real con 26.4.1 y verifica losa simple (1 drop) y losa doble `type=double`
+  (2 drops). Incluye un fixture negativo nuevo (`noSound`) que debe rechazarse con
+  aviso explícito y sin `.hmod`.
+- `test_bridge.py`: 8 tests; `test_fetch_jvm_libs.py`: 5 tests.
+- `test_loot_tables.py` y `test_fetch_jvm_libs.py` no necesitan Minecraft local.
+
+### 36.3 Instalador
+
+- Commit aparte `547fc89` para el arreglo inicial que evita el barrido
+  `versions --installed` durante la instalación.
+- Cambios 26.4.1: pin `nightly-2026-12-25-0342a42`, `MINECRAFT_VERSION=26.4.1`,
+  prefijo nativo `native-0342a42-*`, aviso antes de `horizon-launcher prepare`
+  explicando que puede leer la instalación local o descargar de Mojang el jar de
+  servidor y/o archivos de Minecraft 26.4.1, y opción `--no-launch` que instala,
+  verifica y termina sin abrir ventana imprimiendo `export FERROLOOM_GAME_CLASSPATH=...`
+  y `horizon-launcher play ...`.
+- Probado en entorno aislado
+  (`/tmp/opencode/fl-26.4.1/install-env`, `HORIZON_HOME` y `XDG_*` temporales) con
+  `--instance fl-264-nolaunch --world FL264 --mods-dir /tmp/opencode/fl-26.4.1/mods-2641
+  --no-launch`: creó la instancia nueva, sincronizó los mods 26.4.1, compiló y
+  seleccionó `native-0342a42-dff0970bed32`, y terminó sin abrir ventana. Se repitió con
+  la instancia nueva `fl-264-nolaunch2` tras ajustar el mensaje de `--no-launch` para
+  imprimir `export FERROLOOM_GAME_CLASSPATH=...` y el comando `horizon-launcher play`.
+- Aviso de descarga verificado con un `horizon-launcher` envoltorio en un entorno
+  vacío: las líneas «Aviso: los recursos de Minecraft 26.4.1...» y «descargar de
+  Mojang...» aparecen antes de la llamada a `prepare`; el envoltorio abortó antes de
+  descargar nada. `bash -n tools/install_linux.sh` pasa.
+
+### 36.4 Juego headless 26.4.1
+
+Instancia temporal nueva `fl-264-nolaunch`, mods `ferroloom-example`,
+Craft Infested Blocks `1.0.0` (Modrinth `1.0.0+mod`) y New Slabs `2.0.23` (Modrinth
+`2.0.23+fabric-26.4`), mundo nuevo:
+
+- `[ferroloom] bridge ready (mods=3)`, `Welcome, <jugador>!` y `/floom hello Ender`
+  responden en chat (`Hello, Ender!`).
+- `/recipe give @s craft_infested_blocks:infested_stone` desbloquea 1 receta.
+- New Slabs generó 66 bloques, 275 recetas/advancements y 66 loot tables. En
+  supervivencia se colocaron, rompieron con pico de diamante y soltaron 1 ítem cada
+  uno: `newwalls:calcite_slab`, `newwalls:calcite_stairs`, `newwalls:calcite_wall`,
+  `newwalls:cracked_nether_brick_fence` y
+  `newwalls:cracked_nether_brick_fence_gate` (`[execute if block]` y `/clear`
+  correctos). La losa doble de 2 drops se verificó con `test_block_variants.py` en
+  26.4.1.
+
+### 36.5 Actualización de mundo 26.3 → 26.4.1
+
+Mundo temporal `Upgrade263` creado en 26.3 en `/tmp/opencode/fl-26.4.1/upgrade/game`
+con bloques colocados y `.hmod` antiguos (`ferroloom_content` y `newwalls`):
+
+- En 26.3 quedaron `ferroloom_content:ruby_ore` en `(0,100,0)`,
+  `newwalls:calcite_slab` en `(1,100,0)` y `minecraft:oak_planks` en `(3,100,0)`
+  (`Test passed` en los tres).
+- Se compiló `examples/content-mod`, se generaron `.hmod` nuevos con
+  `GENERATION_VERSION = 4`, se copió el `content-state.json` anterior a v4 y se ejecutó
+  `tools/sync_content_mods.py` sobre el mismo directorio, regenerando los paquetes y
+  añadiendo Craft Infested Blocks.
+- Al abrir `Upgrade263` con el cliente nativo 26.4.1: `bridge ready (mods=4)`, los tres
+  bloques originales siguen presentes (`[execute if block]` → `Test passed`), se colocó
+  `newwalls:calcite_stairs` en `(4,100,0)`, se desbloqueó
+  `craft_infested_blocks:infested_deepslate`, se entregó
+  `ferroloom_content:ruby_wand` y `/floom hello Mundo` mostró `[CHAT] Hello, Mundo!`.
+
+### 36.6 Mods con y sin versión 26.4.1
+
+- **Con versión 26.4.1 y probados en headless**:
+  - Craft Infested Blocks `1.0.0` (`craft-infested-blocks-1.0.0.jar`, Modrinth
+    `1.0.0+mod`):
+    analizador `compatible`; recetas y advancements funcionan (también en el mundo
+    actualizado).
+  - New Slabs, Stairs & Walls `2.0.23`
+    (`NewSlabsStairsWalls-fabric-26.4-2.0.23.jar`, Modrinth `2.0.23+fabric-26.4`):
+    analizador `parcial` solo por
+    entrypoints client/server no ejecutados, 0 bloqueos de contenido; 66 bloques
+    generados y 5 variantes probadas en juego (colocación, rotura, drop).
+- **Sin versión 26.4.1** (no probados en juego 26.4.1):
+  - Compressed Blocks: `1.0.4` solo declara 26.4 (no 26.4.1) y el generador lo
+    rechaza con `version "unspecified"`. `1.0.3` es de 26.3.
+  - Unobtainable Blocks `1.4.0+mc26.3`, Stacked Blocks
+    `26.09.15-26.3-fabric`, Simple Playtime Command `1.1.0+mc26.3` y MoreBricks
+    `2.0.0+26.3`: sus últimas versiones son para 26.3; resultados anteriores son
+    históricos. Log Cleaner no declara 26.4.1 y no se reprobó en esta ronda.
+- Los jars de terceros y de Minecraft quedaron solo en `/tmp/opencode/fl-26.4.1/`, no
+  en el repositorio.
+
+### 36.7 Comandos para probar con ventana en una instancia nueva
+
+No se usaron mundos reales, `ferroloom-test` ni instancias existentes. Para la prueba
+manual con ventana, desde el repo:
+
+```sh
+cd /home/ender/projects/ferroloom
+
+# Opción A: crear una instancia NUEVA e instalar + abrir ventana.
+# Cambia ferroloom-264 por un nombre que no exista en tu launcher.
+./tools/install_linux.sh --instance ferroloom-264 --world Mundo264 \
+  --mods-dir /tmp/opencode/fl-26.4.1/mods-2641
+
+# Opción B: instalar/verificar sin abrir ventana y arrancar después.
+./tools/install_linux.sh --instance ferroloom-264 --world Mundo264 \
+  --mods-dir /tmp/opencode/fl-26.4.1/mods-2641 --no-launch
+export FERROLOOM_GAME_CLASSPATH="$(cat build/real-api-mod/game-classpath.txt)"
+horizon-launcher play --instance ferroloom-264 --world Mundo264
+```
+
+Si `/tmp/opencode/fl-26.4.1/mods-2641` no existe en tu máquina, omite `--mods-dir` para
+probar solo los ejemplos del repo o pasa tu carpeta con los jars 26.4.1. En la consola
+del juego: `/floom hello Ender`,
+`/recipe give @s craft_infested_blocks:infested_stone` y
+`/give @s newwalls:calcite_slab 1`. El script avisa antes de `prepare` si faltan
+recursos de Minecraft 26.4.1 (puede descargar de Mojang).
+
+### 36.8 No ejecutado en esta ronda
+
+- Ruta real con ventana (`horizon-launcher play` con interfaz gráfica): no ejecutada.
+- Rama `--headless` de `tools/install_linux.sh` con 26.4.1: no ejecutada; la
+  verificación headless se hizo con el cliente nativo directo y `test_block_variants.py`.
+- Mods sin versión 26.4.1 (Compressed Blocks, Unobtainable, Stacked, Simple Playtime,
+  MoreBricks) y Log Cleaner: no probados en 26.4.1.
+- Sin push, etiquetas ni release.
