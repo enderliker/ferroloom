@@ -10,11 +10,13 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-HORIZON_TAG="nightly-2026-12-20-c666da0"
+HORIZON_TAG="nightly-2026-12-25-0342a42"
+MINECRAFT_VERSION="26.4.1"
 INSTANCE="ferroloom"
 WORLD=""
 MODS_DIR=""
 HEADLESS=0
+NO_LAUNCH=0
 
 usage() {
   cat <<'EOF'
@@ -31,11 +33,13 @@ Opciones:
   --headless          Prueba sin ventana: ejecuta horizon-client --headless con
                       el mundo indicado (o FerroLoomTest) y comprueba en
                       logs/latest.log que el bridge llegó a listo.
+  --no-launch         Instala y verifica todo, pero no abre la ventana; imprime
+                      el comando para arrancar la instancia después.
   -h, --help          Muestra esta ayuda.
 
-Requisitos: Linux, horizon-launcher con la versión nightly-2026-12-20-c666da0
+Requisitos: Linux, horizon-launcher con la versión nightly-2026-12-25-0342a42
 instalada, JDK 25, Python 3.10+, Rust/cargo con cargo-horizon-mod del pin y una
-instalación local de Minecraft 26.3 (PrismLauncher por defecto, o las variables
+instalación local de Minecraft 26.4.1 (PrismLauncher por defecto, o las variables
 FERROLOOM_MINECRAFT_* de tools/build_real_api_mod.py).
 
 Recuerda: ni FerroLoom ni los mods corren en sandbox; se ejecutan con tus permisos.
@@ -68,6 +72,10 @@ while [[ $# -gt 0 ]]; do
       HEADLESS=1
       shift
       ;;
+    --no-launch)
+      NO_LAUNCH=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -87,7 +95,7 @@ for tool in horizon-launcher python3 java javac jar cargo; do
   command -v "$tool" >/dev/null 2>&1 || die "falta la herramienta requerida: $tool"
 done
 cargo horizon-mod --help >/dev/null 2>&1 \
-  || die "falta el subcomando cargo-horizon-mod del pin c666da0 (ver README.md)"
+  || die "falta el subcomando cargo-horizon-mod del pin 0342a42 (ver README.md)"
 
 cd "$ROOT"
 
@@ -159,11 +167,14 @@ else
     || die "no se pudo instalar Horizon $HORIZON_TAG; instálala con 'horizon-launcher install $HORIZON_TAG'"
 fi
 
-RESOURCES_MANIFEST="$LAUNCHER_DATA/versions/$HORIZON_TAG/.local/horizon-client/26.3/horizon-resources.json"
+RESOURCES_MANIFEST="$LAUNCHER_DATA/versions/$HORIZON_TAG/.local/horizon-client/$MINECRAFT_VERSION/horizon-resources.json"
 if [[ -f "$RESOURCES_MANIFEST" ]]; then
   echo "==> Recursos de Horizon $HORIZON_TAG ya preparados"
 else
-  echo "==> Preparando recursos de Horizon $HORIZON_TAG (Minecraft 26.3)"
+  echo "==> Aviso: los recursos de Minecraft $MINECRAFT_VERSION para $HORIZON_TAG no están preparados."
+  echo "    horizon-launcher prepare puede leer tu instalación local de Minecraft $MINECRAFT_VERSION"
+  echo "    y, si no la encuentra o le faltan archivos, descargar de Mojang el jar de servidor"
+  echo "    y/o archivos de Minecraft $MINECRAFT_VERSION. Se prepararán ahora los recursos:"
   if [[ -n "${FERROLOOM_MINECRAFT_DIR:-}" ]]; then
     horizon-launcher prepare --version "$HORIZON_TAG" --minecraft "$FERROLOOM_MINECRAFT_DIR"
   else
@@ -348,11 +359,11 @@ NATIVE_TAG="$(instance_version)"
 [[ -n "$NATIVE_TAG" ]] || die "no se encontró la versión activa de la instancia '$INSTANCE'"
 
 if (( HEADLESS )); then
-  [[ "$NATIVE_TAG" == native-c666da0-* ]] || die "la instancia no usa una versión nativa: $NATIVE_TAG"
+  [[ "$NATIVE_TAG" == native-0342a42-* ]] || die "la instancia no usa una versión nativa: $NATIVE_TAG"
   CLIENT="$(launcher_data_dir)/versions/$NATIVE_TAG/horizon-client"
   [[ -x "$CLIENT" ]] || die "no se encontró el cliente nativo: $CLIENT"
 
-  RESOURCES="$(launcher_data_dir)/versions/$HORIZON_TAG/.local/horizon-client/26.3"
+  RESOURCES="$(launcher_data_dir)/versions/$HORIZON_TAG/.local/horizon-client/$MINECRAFT_VERSION"
   if [[ ! -d "$RESOURCES" ]]; then
     RESOURCES="$(find "$(launcher_data_dir)/versions/$HORIZON_TAG/.local/horizon-client" \
       -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1 || true)"
@@ -393,9 +404,19 @@ if (( HEADLESS )); then
   die "el arranque headless no llegó a 'bridge ready' (código $status); revisa $LOG_FILE"
 fi
 
-echo "==> Iniciando Horizon con la instancia '$INSTANCE'"
 PLAY_ARGS=(play --instance "$INSTANCE")
 if [[ -n "$WORLD" ]]; then
   PLAY_ARGS+=(--world "$WORLD")
 fi
+if (( NO_LAUNCH )); then
+  echo "==> Instalación completada sin abrir la ventana: $GAME_DIR"
+  echo "    Para probar con ventana:"
+  printf '      export FERROLOOM_GAME_CLASSPATH="$(cat %q)"\n' "$GAME_CLASSPATH_FILE"
+  printf '      horizon-launcher'
+  printf ' %q' "${PLAY_ARGS[@]}"
+  printf '\n'
+  exit 0
+fi
+
+echo "==> Iniciando Horizon con la instancia '$INSTANCE'"
 exec horizon-launcher "${PLAY_ARGS[@]}"
