@@ -8,6 +8,9 @@ condition objects keyed by ``condition`` and entry/pool chains keyed by
 functions are skipped), so blocks would lose or change their drops. Here the
 legacy spellings are translated to equivalent Horizon-supported forms and any
 condition, function or entry Horizon does not implement is rejected explicitly.
+Legacy ``minecraft:block_state_property`` conditions are translated to the 26.3
+``minecraft:match_block`` condition with ``blocks``/``state``, the intersection
+accepted by Horizon's datapack loader and its block-drop evaluator.
 """
 
 from __future__ import annotations
@@ -20,7 +23,6 @@ SUPPORTED_CONDITIONS = frozenset(
     {
         "minecraft:all_of",
         "minecraft:any_of",
-        "minecraft:block_state_property",
         "minecraft:damage_source_properties",
         "minecraft:enchantment_active_check",
         "minecraft:entity_properties",
@@ -35,6 +37,14 @@ SUPPORTED_CONDITIONS = frozenset(
         "minecraft:table_bonus",
     }
 )
+
+# 1.21-era name replaced in 26.3 by `minecraft:match_block`. The datapack
+# loader at the pinned Horizon validates condition types against its registry,
+# where only `minecraft:match_block` exists; the block-drop evaluator accepts
+# both but the combined intersection is the canonical 26.3 spelling below.
+LEGACY_CONDITION_ALIASES = {
+    "minecraft:block_state_property": "minecraft:match_block",
+}
 
 SUPPORTED_MODIFIERS = frozenset(
     {
@@ -124,6 +134,56 @@ def loot_table_target_path(name: str) -> str | None:
 
 def item_modifier_target_path(name: str) -> str | None:
     return _resource_target_path(name, ("item_modifier", "item_modifiers"), "item_modifier")
+
+
+def _normalize_match_block(
+    obj: dict[str, Any],
+    path: str,
+    changes: list[str],
+    *,
+    from_legacy: bool,
+) -> None:
+    """Emit the 26.3 `match_block` shape both Horizon evaluators accept.
+
+    Horizon's datapack loader admits only the registered
+    `minecraft:match_block` condition, while its block-drop evaluator reads
+    `blocks`/`state` (and also legacy `block`/`properties`). The canonical
+    26.3 spelling is `blocks` plus `state`, so legacy aliases/fields are
+    normalized rather than left for one of the two paths to reject/ignore.
+    """
+    if "block" in obj:
+        block = obj.pop("block")
+        if not isinstance(block, str) or not block.strip():
+            raise LootTableError(
+                f"{path}: match_block block must be a non-empty string"
+            )
+        if "blocks" in obj and obj["blocks"] != block:
+            raise LootTableError(f"{path}: match_block has conflicting block and blocks")
+        if "blocks" not in obj:
+            obj["blocks"] = block
+            changes.append(f"{path}: match_block block -> blocks")
+    if "blocks" in obj:
+        blocks = obj["blocks"]
+        if not isinstance(blocks, str) or not blocks.strip():
+            raise LootTableError(
+                f"{path}: match_block blocks must be a non-empty string"
+            )
+    elif from_legacy:
+        raise LootTableError(f"{path}: block_state_property has no block")
+
+    if "properties" in obj:
+        properties = obj.pop("properties")
+        if not isinstance(properties, dict):
+            raise LootTableError(f"{path}: match_block properties must be an object")
+        if "state" in obj and obj["state"] != properties:
+            raise LootTableError(f"{path}: match_block has conflicting properties and state")
+        if "state" not in obj:
+            obj["state"] = properties
+            changes.append(f"{path}: match_block properties -> state")
+    if "state" in obj and not isinstance(obj["state"], dict):
+        raise LootTableError(f"{path}: match_block state must be an object")
+    if "components" in obj and not isinstance(obj["components"], dict):
+        raise LootTableError(f"{path}: match_block components must be an object")
 
 
 def _normalize_match_tool(obj: dict[str, Any], path: str, changes: list[str]) -> None:
@@ -238,6 +298,10 @@ def _normalize_condition(condition: Any, path: str, changes: list[str]) -> Any:
             return {"type": condition}
         if condition in SUPPORTED_NAMED_PREDICATES or not condition.startswith("minecraft:"):
             return condition
+        if condition in LEGACY_CONDITION_ALIASES:
+            raise LootTableError(
+                f"{path}: legacy condition {condition!r} needs its inline payload object"
+            )
         raise _unsupported("condition/predicate", condition, path)
     if isinstance(condition, list):
         return [
@@ -255,7 +319,10 @@ def _normalize_condition(condition: Any, path: str, changes: list[str]) -> Any:
                 f"{path}: condition object {legacy_id!r} -> named predicate string"
             )
             return legacy_id
-        if legacy_id not in SUPPORTED_CONDITIONS:
+        if (
+            legacy_id not in SUPPORTED_CONDITIONS
+            and legacy_id not in LEGACY_CONDITION_ALIASES
+        ):
             raise _unsupported("condition", legacy_id, path)
         obj["type"] = legacy_id
         changes.append(f"{path}: condition {legacy_id!r} -> type")
@@ -267,6 +334,12 @@ def _normalize_condition(condition: Any, path: str, changes: list[str]) -> Any:
     condition_id = obj["type"]
     if not isinstance(condition_id, str):
         raise LootTableError(f"{path}: condition type must be a string")
+    from_legacy = False
+    if condition_id in LEGACY_CONDITION_ALIASES:
+        canonical = LEGACY_CONDITION_ALIASES[condition_id]
+        changes.append(f"{path}: condition {condition_id!r} -> {canonical!r}")
+        obj["type"] = condition_id = canonical
+        from_legacy = True
     if condition_id in SUPPORTED_NAMED_PREDICATES:
         if set(obj) == {"type"}:
             changes.append(
@@ -291,6 +364,8 @@ def _normalize_condition(condition: Any, path: str, changes: list[str]) -> Any:
             _normalize_condition(term, f"{path}.terms[{index}]", changes)
             for index, term in enumerate(terms)
         ]
+    elif condition_id == "minecraft:match_block":
+        _normalize_match_block(obj, path, changes, from_legacy=from_legacy)
     elif condition_id == "minecraft:match_tool":
         _normalize_match_tool(obj, path, changes)
     return obj

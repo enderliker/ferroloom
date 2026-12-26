@@ -73,15 +73,117 @@ def main() -> None:
     assert modifiers[0] == {
         "type": "minecraft:set_count",
         "condition": {
-            "type": "minecraft:block_state_property",
-            "block": "example:slab",
-            "properties": {"type": "double"},
+            "type": "minecraft:match_block",
+            "blocks": "example:slab",
+            "state": {"type": "double"},
         },
         "count": 2.0,
         "add": False,
     }, modifiers[0]
+    assert "block_state_property" not in json.dumps(normalized)
     assert modifiers[1] == {"type": "minecraft:explosion_decay"}, modifiers[1]
     assert changes, changes
+
+    # The canonical 26.3 match_block spelling is left unchanged, and conflicting
+    # legacy/current field names are rejected instead of picking one silently.
+    canonical_match_block = {
+        "pools": [
+            {
+                "entries": [
+                    {
+                        "type": "minecraft:item",
+                        "condition": {
+                            "type": "minecraft:match_block",
+                            "blocks": "example:slab",
+                            "state": {"type": "double"},
+                        },
+                        "name": "example:slab",
+                    }
+                ]
+            }
+        ]
+    }
+    same_match_block, match_changes = normalize_loot_table(canonical_match_block)
+    assert same_match_block == canonical_match_block and match_changes == [], (
+        same_match_block,
+        match_changes,
+    )
+    expect_error(
+        {
+            "pools": [
+                {
+                    "entries": [
+                        {
+                            "type": "minecraft:item",
+                            "condition": {
+                                "type": "minecraft:match_block",
+                                "block": "example:one",
+                                "blocks": "example:two",
+                            },
+                            "name": "example:block",
+                        }
+                    ]
+                }
+            ]
+        },
+        "conflicting block and blocks",
+    )
+    expect_error(
+        {
+            "pools": [
+                {
+                    "entries": [
+                        {
+                            "type": "minecraft:item",
+                            "condition": {
+                                "condition": "minecraft:block_state_property",
+                                "block": "example:slab",
+                                "properties": {"type": "bottom"},
+                                "state": {"type": "double"},
+                            },
+                            "name": "example:block",
+                        }
+                    ]
+                }
+            ]
+        },
+        "conflicting properties and state",
+    )
+    expect_error(
+        {
+            "pools": [
+                {
+                    "entries": [
+                        {
+                            "type": "minecraft:item",
+                            "condition": {
+                                "condition": "minecraft:block_state_property",
+                                "properties": {"type": "double"},
+                            },
+                            "name": "example:block",
+                        }
+                    ]
+                }
+            ]
+        },
+        "block_state_property has no block",
+    )
+    expect_error(
+        {
+            "pools": [
+                {
+                    "entries": [
+                        {
+                            "type": "minecraft:item",
+                            "condition": "minecraft:block_state_property",
+                            "name": "example:block",
+                        }
+                    ]
+                }
+            ]
+        },
+        "needs its inline payload object",
+    )
 
     canonical = {
         "type": "minecraft:block",

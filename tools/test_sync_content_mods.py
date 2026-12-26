@@ -162,7 +162,9 @@ def main() -> None:
         state = json.loads(state_file.read_text(encoding="utf-8"))
         assert state["mods"]["ferroloom_content"]["generator_version"] == GENERATION_VERSION
         working_jar = ruby_jar.read_bytes()
-        del state["mods"]["ferroloom_content"]["generator_version"]
+        state["mods"]["ferroloom_content"]["generator_version"] = (
+            GENERATION_VERSION - 1
+        )
         state_file.write_text(
             json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",

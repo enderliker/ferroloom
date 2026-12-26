@@ -37,7 +37,8 @@ from generate_content_mod import generate_content_mod, prepare_generator
 STATE_SCHEMA = 1
 # Bump whenever generation compatibility/normalization rules change: intact
 # .hmod files from older rules must be regenerated before they are trusted.
-GENERATION_VERSION = 1
+# v2: legacy block_state_property conditions are emitted as 26.3 match_block.
+GENERATION_VERSION = 2
 DEFAULT_OUT = sys.stdout
 
 

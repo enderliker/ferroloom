@@ -8,6 +8,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
@@ -16,7 +17,7 @@ from analyze_mod import analyze_jar
 from build_block_variants_mod import BLOCKS, MOD_ID, build_block_variants_mod
 from build_bridge import build_bridge
 from build_real_api_mod import fabric_api_modules, minecraft_classpath
-from common import ROOT, classpath, run, tool
+from common import BUILD, ROOT, classpath, run, tool
 from generate_content_mod import generate_content_mod, prepare_generator
 
 EXPECTED_TEMPLATES = {
@@ -208,6 +209,256 @@ def compile_bad_light(tmp: Path) -> Path:
     )
 
 
+HORIZON_PIN = "nightly-2026-12-20-c666da0"
+
+
+def _launcher_data_dir() -> Path | None:
+    explicit = os.environ.get("HORIZON_LAUNCHER_HOME")
+    if explicit:
+        candidate = Path(explicit).expanduser()
+        if candidate.is_dir():
+            return candidate
+    config_home = Path(
+        os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))
+    )
+    location = config_home / "horizon-launcher-location" / "location.json"
+    if location.is_file():
+        try:
+            roots = json.loads(location.read_text(encoding="utf-8")).get("roots", {})
+            launcher_root = roots.get("launcher")
+            if isinstance(launcher_root, str) and Path(launcher_root).is_dir():
+                return Path(launcher_root)
+        except (OSError, json.JSONDecodeError, AttributeError):
+            pass
+    data_home = Path(
+        os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))
+    )
+    candidate = data_home / "horizon-launcher"
+    return candidate if candidate.is_dir() else None
+
+
+def _horizon_client_and_resources() -> tuple[Path, Path]:
+    client_override = os.environ.get("FERROLOOM_HORIZON_CLIENT")
+    resources_override = os.environ.get("FERROLOOM_HORIZON_RESOURCES")
+    launcher = _launcher_data_dir()
+    if client_override:
+        client = Path(client_override).expanduser()
+    else:
+        if launcher is None:
+            raise RuntimeError(
+                "Horizon launcher installation not found; set HORIZON_LAUNCHER_HOME "
+                "or FERROLOOM_HORIZON_CLIENT/FERROLOOM_HORIZON_RESOURCES"
+            )
+        versions = launcher / "versions"
+        client = versions / HORIZON_PIN / "horizon-client"
+        if not client.is_file():
+            candidates = sorted(versions.glob("nightly-*-c666da0/horizon-client"))
+            if candidates:
+                client = candidates[-1]
+    if not client.is_file():
+        raise RuntimeError(f"Horizon c666da0 client not found: {client}")
+
+    if resources_override:
+        resources = Path(resources_override).expanduser()
+    else:
+        candidates = [
+            client.parent / ".local" / "horizon-client" / "26.3",
+        ]
+        if launcher is not None:
+            candidates.extend(
+                sorted(
+                    (launcher / "versions").glob(
+                        "nightly-*-c666da0/.local/horizon-client/26.3"
+                    )
+                )
+            )
+        resources = next(
+            (
+                candidate
+                for candidate in candidates
+                if (candidate / "horizon-resources.json").is_file()
+            ),
+            candidates[0],
+        )
+    if not (resources / "horizon-resources.json").is_file():
+        raise RuntimeError(
+            f"prepared Horizon 26.3 resources not found: {resources}; "
+            "set FERROLOOM_HORIZON_RESOURCES"
+        )
+    return client, resources
+
+
+def verify_generated_world_load(hmod: Path) -> None:
+    """Open a world with the generated content and check simple/double drops."""
+    client, resources = _horizon_client_and_resources()
+    BUILD.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ferroloom-world-", dir=BUILD) as root_name:
+        root = Path(root_name)
+        game = root / "game"
+        horizon_mods = game / "horizon-mods"
+        horizon_mods.mkdir(parents=True)
+        shutil.copy2(hmod, horizon_mods / f"{MOD_ID}.hmod")
+        (game / "horizon-mods.txt").write_text(
+            f"mod.{MOD_ID}:true\n", encoding="utf-8"
+        )
+        home = root / "home"
+        player = root / "player"
+        home.mkdir()
+        player.mkdir()
+        for name in ("xdg-cache", "xdg-config", "xdg-data"):
+            (root / name).mkdir()
+        executable = root / "horizon-client"
+        try:
+            os.link(client, executable)
+        except OSError:
+            shutil.copy2(client, executable)
+
+        slab = f"{MOD_ID}:test_slab"
+        ops: list[dict] = [
+            {"op": "settle"},
+            {"op": "tick", "n": 10},
+            {"op": "cmd", "cmd": "/gamemode survival"},
+            {"op": "cmd", "cmd": "/tp @s 0.5 100 0.5 0 0"},
+            {"op": "tick", "n": 2},
+            {"op": "settle"},
+            {"op": "cmd", "cmd": "/fill -2 99 -2 4 103 2 minecraft:stone"},
+            {"op": "cmd", "cmd": "/fill -2 100 -2 4 103 2 minecraft:air"},
+            {"op": "settle"},
+        ]
+
+        def place_and_check(sequence: int, expected_state: str) -> None:
+            ops.extend(
+                [
+                    {"op": "cmd", "cmd": "/tp @s 2.5 100 0.5 0 0"},
+                    {"op": "tick", "n": 2},
+                    {
+                        "op": "cmd",
+                        "cmd": f"/item replace entity @s hotbar.0 with {slab} 1",
+                    },
+                ]
+            )
+            pos = [0, 99, 0] if expected_state == "bottom" else [0, 100, 0]
+            ops.extend(
+                [
+                    {
+                        "op": "use_block",
+                        "pos": pos,
+                        "face": 1,
+                        "sequence": sequence,
+                    },
+                    {"op": "tick", "n": 5},
+                    {
+                        "op": "cmd",
+                        "cmd": f"/execute if block 0 100 0 {slab}[type={expected_state}]",
+                    },
+                ]
+            )
+
+        def break_and_clear() -> None:
+            ops.extend(
+                [
+                    {
+                        "op": "cmd",
+                        "cmd": "/item replace entity @s hotbar.0 with "
+                        "minecraft:diamond_pickaxe 1",
+                    },
+                    {"op": "break", "pos": [0, 100, 0]},
+                    {"op": "tick", "n": 2},
+                    {
+                        "op": "cmd",
+                        "cmd": "/execute if block 0 100 0 minecraft:air",
+                    },
+                    {"op": "cmd", "cmd": "/tp @s 0.5 100 0.5 0 0"},
+                    {"op": "tick", "n": 2},
+                    {"op": "tick", "n": 30},
+                    {"op": "cmd", "cmd": f"/clear @s {slab}"},
+                ]
+            )
+
+        # Simple slab: one bottom slab, broken with a diamond pickaxe -> 1 drop.
+        place_and_check(1, "bottom")
+        break_and_clear()
+
+        # Double slab: two placements form type=double -> 2 drops.
+        place_and_check(2, "bottom")
+        place_and_check(3, "double")
+        break_and_clear()
+
+        script = root / "script.jsonl"
+        script.write_text(
+            "".join(json.dumps(op) + "\n" for op in ops), encoding="utf-8"
+        )
+        output = root / "command-output.jsonl"
+        client_out = root / "client.out"
+        env = dict(os.environ)
+        env.update(
+            {
+                "HORIZON_HOME": str(home),
+                "HORIZON_COMMAND_SCRIPT": str(script),
+                "HORIZON_COMMAND_OUTPUT": str(output),
+                "HORIZON_HARNESS_TIMEOUT": "120",
+                "HORIZON_NO_AUDIO": "1",
+                "XDG_CACHE_HOME": str(root / "xdg-cache"),
+                "XDG_CONFIG_HOME": str(root / "xdg-config"),
+                "XDG_DATA_HOME": str(root / "xdg-data"),
+            }
+        )
+        result = subprocess.run(
+            [
+                str(executable),
+                "--resources",
+                str(resources),
+                "--home",
+                str(home),
+                "--player-dir",
+                str(player),
+                "--game-dir",
+                str(game),
+                "--headless",
+                "--world",
+                "GeneratedContentLoad",
+                "--seed",
+                "1",
+                "--creative",
+            ],
+            cwd=game,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=180,
+        )
+        combined = result.stdout + result.stderr
+        client_out.write_text(combined, encoding="utf-8")
+        assert result.returncode == 0, (
+            "world failed to open with generated content:\n" + combined[-4000:]
+        )
+        assert "Unknown minecraft:loot_condition_type" not in combined, combined[-4000:]
+        assert "Couldn't parse data file" not in combined, combined[-4000:]
+        assert output.is_file(), combined[-4000:]
+        records = [
+            json.loads(line)
+            for line in output.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        check_results = [
+            record["results"]
+            for record in records
+            if record.get("cmd", "").startswith("/execute if block 0 100 0 ")
+        ]
+        assert check_results and all(
+            results == [[True, 1]] for results in check_results
+        ), check_results
+        clear_results = [
+            record["results"]
+            for record in records
+            if record.get("cmd") == f"/clear @s {slab}"
+        ]
+        assert clear_results == [[[True, 1]], [[True, 2]]], (
+            clear_results,
+            combined[-2000:],
+        )
+
+
 def main() -> None:
     build_bridge()
     game_classpath = prepare_generator()
@@ -359,9 +610,12 @@ def main() -> None:
         slab_entry = slab_loot["pools"][0]["entries"][0]
         assert "functions" not in slab_entry, slab_entry
         assert slab_entry["modifier"][0]["type"] == "minecraft:set_count", slab_entry
-        assert slab_entry["modifier"][0]["condition"]["type"] == (
-            "minecraft:block_state_property"
-        ), slab_entry
+        assert slab_entry["modifier"][0]["condition"] == {
+            "type": "minecraft:match_block",
+            "blocks": f"{MOD_ID}:test_slab",
+            "state": {"type": "double"},
+        }, slab_entry
+        assert "block_state_property" not in json.dumps(slab_loot)
         assert slab_entry["modifier"][1] == {"type": "minecraft:explosion_decay"}
         assert slab_loot["pools"][0]["condition"] == {
             "type": "minecraft:survives_explosion"
@@ -374,6 +628,12 @@ def main() -> None:
         assert any(
             "legacy traducidas" in reason for reason in legacy_analysis.supported
         ), legacy_analysis.supported
+
+        # The generated package (from the legacy loot-table jar above) must
+        # actually open a world in the pinned client, and the normalized
+        # match_block condition must still give 1 drop for a simple slab and 2
+        # for a double slab.
+        verify_generated_world_load(legacy_hmod)
 
         bad_loot_jar = tmp / "bad-loot.jar"
         rewrite_jar(

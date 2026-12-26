@@ -4566,8 +4566,9 @@ Horizon no evalúa dos formas antiguas del jar:
   explosiones no aplicarían `explosion_decay`.
 - El generador traduce esas formas equivalentes a las que sí evalúa Horizon
   (`condition`→`type`, `functions`→`modifier`, `function`→`type`), conservando
-  `survives_explosion`, `block_state_property` con `block`/`properties`, `set_count`
-  con `count=2` y `explosion_decay`; para `silk touch`, traduce el `match_tool`
+  `survives_explosion`, `set_count` con `count=2` y `explosion_decay`; la condición
+  `block_state_property` con `block`/`properties` se traduce a `match_block` con
+  `blocks`/`state` (ver §31.7). Para `silk touch`, traduce el `match_tool`
   antiguo (`enchantments`/`enchantment` y `items` en lista de un elemento) a
   `predicates.minecraft:enchantments`/`enchantments`/cadena o lo conserva si ya es un
   predicado con nombre. Cualquier condición, función o entrada no soportada se
@@ -4628,3 +4629,52 @@ y Universal Wood (Mixins, block entities y lógica propia).
 - Pruebas añadidas en `test_mod_analysis.py`, `test_block_variants.py`,
   `test_loot_tables.py` y `test_sync_content_mods.py`; toda la suite Python (16
   scripts), `ci_python_tests.py`, Rust (47 tests), `cargo fmt --check` y clippy pasan.
+
+### 31.7 Corrección: `block_state_property` → `match_block` y prueba de mundo abierto
+
+El commit `3653c4d` dejó en el `.hmod` de NewWalls la condición legacy
+`minecraft:block_state_property` en las 13 tablas de losa. Al abrir el mundo, el
+cliente del pin `c666da0` abortó con
+`Unknown minecraft:loot_condition_type minecraft:block_state_property` en esas 13
+tablas (reproducido en instancia temporal con una copia del `.hmod` instalado, sin
+tocar `ferroloom-test` ni usar `--safeMode`).
+
+Comprobado en el pin `c666da0` (fuentes del commit y `registries.json` preparado):
+
+- **Carga del datapack**: `registry_graph/fields.rs` valida el campo `type` de toda
+  condición contra el registro `minecraft:loot_condition_type`; en 26.3 ese registro
+  contiene `minecraft:match_block` y no `minecraft:block_state_property`, así que el
+  cargador solo admite `type: "minecraft:match_block"`.
+- **Drops de bloque**: `horizon-items/src/items.rs` (`LootContext::condition` y
+  `matches_block_state`) evalúa tanto `minecraft:match_block` como
+  `minecraft:block_state_property` y lee `blocks` o `block` y `state` o
+  `properties`; las loot tables vanilla 26.3 usan `match_block` con `blocks` y
+  `state`. La forma común a ambos evaluadores es, por tanto,
+  `{"type":"minecraft:match_block","blocks":"<id>","state":{...}}`.
+
+Correcciones:
+
+- `tools/loot_tables.py` traduce el alias legacy `minecraft:block_state_property` a
+  `minecraft:match_block` y normaliza `block`→`blocks` y `properties`→`state`
+  (rechazando conflictos, tipos inválidos, ausencia de bloque o el alias como cadena
+  sin payload). `block_state_property` deja de ser un tipo emitido; generador y
+  analizador comparten la traducción.
+- `tools/sync_content_mods.py`: `GENERATION_VERSION = 2` para regenerar los `.hmod`
+  instalados con la versión 1; `test_sync_content_mods.py` comprueba la regeneración
+  desde la versión anterior.
+- Pruebas unitarias nuevas en `test_loot_tables.py` (forma canónica `match_block`,
+  conflictos y bloque ausente) y expectativas actualizadas en `test_block_variants.py`.
+- `test_block_variants.py` añade `verify_generated_world_load`: abre un mundo en una
+  instancia temporal con el `.hmod` generado a partir del jar con loot legacy, usando
+  el cliente del pin `c666da0` y el arnés de comandos. Comprueba que el mundo carga sin
+  errores de datapack y que una losa simple suelta 1 objeto y una losa doble suelta 2
+  al romperlas con pico de diamante (`/clear` → 1 y 2). El `.hmod` conserva además
+  `explosion_decay` y el test de `test_loot_tables.py` cubre la traducción de
+  `match_tool`/silk touch.
+- Reverificación temporal de NewWalls con el `.hmod` regenerado: 66/66 bloques y
+  13/13 losas dobles, 171 comprobaciones de estado correctas y 79 `/clear` (66 con 1
+  objeto y 13 con 2), sin errores de carga.
+- `ferroloom-test` actualizado con `sync_content_mods.py` sin abrir el juego: 6 mods
+  regenerados con `generator_version=2`, 2 omitidos y 0 fallos; `newwalls.hmod` ya no
+  contiene `block_state_property` (13 `match_block` y 53 `survives_explosion`). Los 68
+  ficheros de `saves/` mantienen su SHA-256 y no se tocaron logs/opciones/historial.
