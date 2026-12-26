@@ -24,7 +24,7 @@ import net.fabricmc.loader.impl.util.Arguments;
 final class BridgeGameProvider implements GameProvider {
     static final String GAME_ID = "minecraft";
     static final String GAME_NAME = "Minecraft";
-    static final String GAME_VERSION = "26.3";
+    static final String GAME_VERSION = "26.4.1";
 
     private final Path gameDir;
     private final boolean fabricApiAdapter;
@@ -76,8 +76,8 @@ final class BridgeGameProvider implements GameProvider {
             // module ids so mods declaring them resolve in Loader instead of failing
             // with MOD_RESOLUTION.
             Map<String, String> resourceModules = new LinkedHashMap<>();
-            resourceModules.put("fabric-resource-loader-v0", "3.3.31+4fc5413f5d");
-            resourceModules.put("fabric-resource-loader-v1", "3.1.4+67333dbc5d");
+            resourceModules.put("fabric-resource-loader-v0", "3.3.37+4fc5413fed");
+            resourceModules.put("fabric-resource-loader-v1", "3.1.9+d014d2f6ed");
             for (Map.Entry<String, String> module : resourceModules.entrySet()) {
                 ModMetadata moduleMetadata = new BuiltinModMetadata.Builder(
                                 module.getKey(), module.getValue())

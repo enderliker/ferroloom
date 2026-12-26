@@ -30,12 +30,12 @@ from loot_tables import LootTableError, loot_table_target_path, normalize_copied
 
 HORIZON_ID = re.compile(r"^[a-z0-9_]{1,64}$")
 TARGET_VERSIONS = {
-    "minecraft": "26.3",
+    "minecraft": "26.4.1",
     "fabricloader": "0.20.1",
     "java": "25.0.5",
-    "fabric-api": "0.170.0",
-    "fabric-resource-loader-v0": "3.3.31",
-    "fabric-resource-loader-v1": "3.1.4",
+    "fabric-api": "0.170.1",
+    "fabric-resource-loader-v0": "3.3.37",
+    "fabric-resource-loader-v1": "3.1.9",
 }
 RESOURCE_LOADER_IDS = {"fabric-resource-loader-v0", "fabric-resource-loader-v1"}
 
@@ -320,7 +320,7 @@ def parse_class(data: bytes) -> ClassInfo:
 
 def _parse_version(value: str) -> tuple[int, ...]:
     value = value.strip().split("+", 1)[0]
-    # Fabric allows a trailing '-' wildcard-ish marker (e.g. 26.3-).
+    # Fabric allows a trailing '-' wildcard-ish marker (e.g. 26.4-).
     value = value.rstrip("-")
     core = value.split("-", 1)[0]
     nums = [int(part) for part in re.findall(r"\d+", core)]
@@ -461,7 +461,7 @@ VARIANT_BLOCK_TEMPLATE_NAMES = {
     "net/minecraft/world/level/block/WallBlock": "muro",
 }
 
-# Chosen vanilla templates in the pinned 26.3 data (block-properties.nbt):
+# Chosen vanilla templates in the pinned 26.4.1 data (block-properties.nbt):
 # all walls, fence gates and minecraft:oak_fence have forceSolidOn; doors,
 # stairs, slabs and minecraft:stone do not. Keep this in sync with the adapter's
 # blockTemplate() mapping and forceSolidOn check.
@@ -484,7 +484,8 @@ BLOCK_API_CLASSES = {
     "net/minecraft/world/level/block/Mirror",
     "net/minecraft/world/level/block/RenderShape",
     "net/minecraft/world/level/block/Rotation",
-    "net/minecraft/world/level/block/SoundType",
+    "net/minecraft/world/level/block/sounds/BlockSoundSet",
+    "net/minecraft/world/level/block/sounds/BlockSoundSets",
 }
 
 
@@ -522,7 +523,6 @@ def _classify_block_ref(name: str) -> tuple[str, str] | None:
         "Block",
         "BlockBehaviour",
         "BlockBehaviour$Properties",
-        "SoundType",
     }:
         return None
     if rest == "EntityBlock" or rest.startswith("entity/"):
@@ -936,11 +936,11 @@ def analyze_jar(path: Path) -> Analysis:
                         )
                 elif dep_id == "fabric-api":
                     # Bundled Fabric API version is part of the runtime.
-                    result = version_matches(constraint, "0.170.0")
+                    result = version_matches(constraint, "0.170.1")
                     if result is False:
                         analysis.block(
                             f"depende de fabric-api {constraint!r}, incompatible con el entorno "
-                            "incluido (0.170.0+26.3)"
+                            "incluido (0.170.1+26.4.1)"
                         )
                     elif result is None:
                         analysis.caveat(f"no se pudo evaluar la restricción de fabric-api {constraint!r}")
@@ -1422,13 +1422,13 @@ def analyze_jar(path: Path) -> Analysis:
                 templates = ", ".join(candidates) if candidates else "ninguna"
                 analysis.block(
                     "usa forceSolidOn con una plantilla de bloque que no lo activa en "
-                    f"vanilla 26.3 (pin c666da0): {class_name} ({templates}); solo se acepta "
+                    f"vanilla 26.4.1 (pin 0342a42): {class_name} ({templates}); solo se acepta "
                     "en FenceBlock, FenceGateBlock y WallBlock"
                 )
             if accepted and not rejected:
                 analysis.support(
                     "forceSolidOn coincide con la plantilla vanilla elegida que ya lo activa "
-                    "en el pin c666da0"
+                    "en el pin 0342a42"
                 )
         if unsupported_item_props:
             names = ", ".join(sorted(unsupported_item_props))

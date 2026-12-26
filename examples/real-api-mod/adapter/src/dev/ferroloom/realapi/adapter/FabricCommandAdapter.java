@@ -52,7 +52,7 @@ import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.FenceBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.SlabBlock;
-import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.sounds.BlockSoundSet;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.state.BlockBehaviour;
@@ -68,6 +68,7 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -78,6 +79,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * Adapts real Minecraft/Brigadier/Fabric API classes (loaded from the user's local
@@ -210,9 +212,37 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                         Optional<? extends HolderLookup.RegistryLookup<?>> found =
                                 raw.lookup((net.minecraft.resources.ResourceKey) key);
                         if (found.isEmpty()) {
+                            if (Registries.DISPENSE_BEHAVIOR.equals(key)) {
+                                // 26.4.1 adds data-driven dispense behaviors; the bridge loads no
+                                // data packs, and item default components only need a bound holder.
+                                return Optional.of(dataRegistryFallback());
+                            }
                             return Optional.empty();
                         }
                         return Optional.of(tagSafeLookup(found.get()));
+                    }
+                    if (args != null && args.length == 1
+                            && args[0] instanceof ResourceKey<?> resourceKey
+                            && ("get".equals(method.getName()) || "getOrThrow".equals(method.getName()))) {
+                        HolderLookup.Provider raw = delegate;
+                        Optional<? extends HolderLookup.RegistryLookup<?>> found =
+                                raw.lookup((net.minecraft.resources.ResourceKey) resourceKey.registryKey());
+                        HolderLookup.RegistryLookup<?> lookup;
+                        if (found.isPresent()) {
+                            lookup = tagSafeLookup(found.get());
+                        } else if (Registries.DISPENSE_BEHAVIOR.equals(resourceKey.registryKey())) {
+                            // 26.4.1 adds data-driven dispense behaviors; the bridge loads no
+                            // data packs, and item default components only need a bound holder.
+                            lookup = dataRegistryFallback();
+                        } else if ("get".equals(method.getName())) {
+                            return Optional.empty();
+                        } else {
+                            throw new IllegalStateException("Missing element " + resourceKey);
+                        }
+                        if ("get".equals(method.getName())) {
+                            return lookup.get((net.minecraft.resources.ResourceKey) resourceKey);
+                        }
+                        return lookup.getOrThrow((net.minecraft.resources.ResourceKey) resourceKey);
                     }
                     if (args != null && args.length == 1 && args[0] instanceof TagKey<?> tag
                             && ("get".equals(method.getName()) || "getOrThrow".equals(method.getName()))) {
@@ -231,6 +261,50 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                     } catch (InvocationTargetException e) {
                         throw e.getCause();
                     }
+                });
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static HolderLookup.RegistryLookup<?> dataRegistryFallback() {
+        return (HolderLookup.RegistryLookup<?>) Proxy.newProxyInstance(
+                HolderLookup.RegistryLookup.class.getClassLoader(),
+                new Class<?>[] {HolderLookup.RegistryLookup.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ((name.equals("get") || name.equals("getOrThrow"))
+                            && args != null
+                            && args.length == 1
+                            && args[0] instanceof ResourceKey<?> key) {
+                        Holder.Reference<Object> holder = Holder.Reference.createStandAlone(
+                                new HolderOwner<Object>() {}, (ResourceKey<Object>) key);
+                        Method bindValue = Holder.Reference.class.getDeclaredMethod(
+                                "bindValue", Object.class);
+                        bindValue.setAccessible(true);
+                        bindValue.invoke(holder, List.of());
+                        return name.equals("get") ? Optional.of(holder) : holder;
+                    }
+                    if (name.equals("get") || name.equals("getOrThrow")) {
+                        return Optional.empty();
+                    }
+                    if (name.equals("listElements")
+                            || name.equals("listElementIds")
+                            || name.equals("listTags")
+                            || name.equals("listTagIds")) {
+                        return Stream.empty();
+                    }
+                    if (name.equals("canSerialize")) {
+                        return true;
+                    }
+                    if (name.equals("toString")) {
+                        return "FerroLoomDataRegistryFallback";
+                    }
+                    if (name.equals("hashCode")) {
+                        return System.identityHashCode(proxy);
+                    }
+                    if (name.equals("equals")) {
+                        return args != null && args.length == 1 && proxy == args[0];
+                    }
+                    return null;
                 });
     }
 
@@ -258,174 +332,113 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                 });
     }
 
-    private static Map<SoundType, String> soundBlockIds;
+        private static final List<String> PREFERRED_SOUND_BLOCKS = List.of(
+            "oak_planks", "gravel", "grass_block", "lily_pad", "stone",
+            "gold_block", "glass", "white_wool", "sand", "snow_block",
+            "powder_snow", "ladder", "anvil", "slime_block", "honey_block",
+            "seagrass", "tube_coral_block", "bamboo", "bamboo_sapling", "scaffolding",
+            "sweet_berry_bush", "wheat", "melon_stem", "vine", "nether_wart",
+            "lantern", "crimson_stem", "crimson_nylium", "crimson_fungus", "crimson_roots",
+            "shroomlight", "weeping_vines", "twisting_vines", "soul_sand", "soul_soil",
+            "basalt", "nether_wart_block", "netherrack", "nether_bricks", "nether_sprouts",
+            "nether_quartz_ore", "bone_block", "netherite_block", "ancient_debris", "lodestone",
+            "iron_chain", "nether_gold_ore", "gilded_blackstone", "candle", "amethyst_block",
+            "amethyst_cluster", "small_amethyst_bud", "large_amethyst_bud", "medium_amethyst_bud", "tuff",
+            "tuff_bricks", "polished_tuff", "calcite", "dripstone_block", "pointed_dripstone",
+            "copper_block", "copper_bulb", "copper_grate", "copper_golem_statue", "cave_vines",
+            "spore_blossom", "cactus_flower", "azalea", "flowering_azalea", "moss_carpet",
+            "pink_petals", "leaf_litter", "moss_block", "big_dripleaf", "small_dripleaf",
+            "rooted_dirt", "hanging_roots", "azalea_leaves", "sculk_sensor", "sculk_catalyst",
+            "sculk", "sculk_vein", "sculk_shrieker", "glow_lichen", "deepslate",
+            "deepslate_bricks", "deepslate_tiles", "polished_deepslate", "ochre_froglight", "frogspawn",
+            "mangrove_roots", "muddy_mangrove_roots", "mud", "mud_bricks", "packed_mud",
+            "oak_hanging_sign", "crimson_hanging_sign", "bamboo_hanging_sign", "bamboo_planks", "crimson_planks",
+            "cherry_planks", "cherry_sapling", "cherry_leaves", "cherry_hanging_sign", "chiseled_bookshelf",
+            "oak_shelf", "suspicious_sand", "suspicious_gravel", "decorated_pot", "trial_spawner",
+            "sponge", "wet_sponge", "vault", "creaking_heart", "heavy_core",
+            "cobweb", "spawner", "resin_block", "resin_bricks", "iron_block",
+            "dried_ghast", "sulfur", "potent_sulfur", "sulfur_spike", "cinnabar",
+            "shelf_mushroom", "red_poplar_leaves", "straw_bed", "red_shrub");
+    private static Map<Identifier, String> soundBlockIds;
 
-    private static Map<SoundType, String> soundBlockIds() {
-        Map<SoundType, String> map = soundBlockIds;
+    private static Map<Identifier, String> soundBlockIds() {
+        Map<Identifier, String> map = soundBlockIds;
         if (map != null) {
             return map;
         }
         map = new LinkedHashMap<>();
-        map.put(SoundType.EMPTY, "minecraft:water");
-        map.put(SoundType.WOOD, "minecraft:oak_planks");
-        map.put(SoundType.GRAVEL, "minecraft:gravel");
-        map.put(SoundType.GRASS, "minecraft:grass_block");
-        map.put(SoundType.LILY_PAD, "minecraft:lily_pad");
-        map.put(SoundType.STONE, "minecraft:stone");
-        map.put(SoundType.METAL, "minecraft:gold_block");
-        map.put(SoundType.GLASS, "minecraft:glass");
-        map.put(SoundType.WOOL, "minecraft:white_wool");
-        map.put(SoundType.SAND, "minecraft:sand");
-        map.put(SoundType.SNOW, "minecraft:snow_block");
-        map.put(SoundType.POWDER_SNOW, "minecraft:powder_snow");
-        map.put(SoundType.LADDER, "minecraft:ladder");
-        map.put(SoundType.ANVIL, "minecraft:anvil");
-        map.put(SoundType.SLIME_BLOCK, "minecraft:slime_block");
-        map.put(SoundType.HONEY_BLOCK, "minecraft:honey_block");
-        map.put(SoundType.WET_GRASS, "minecraft:seagrass");
-        map.put(SoundType.CORAL_BLOCK, "minecraft:tube_coral_block");
-        map.put(SoundType.BAMBOO, "minecraft:bamboo");
-        map.put(SoundType.BAMBOO_SAPLING, "minecraft:bamboo_sapling");
-        map.put(SoundType.SCAFFOLDING, "minecraft:scaffolding");
-        map.put(SoundType.SWEET_BERRY_BUSH, "minecraft:sweet_berry_bush");
-        map.put(SoundType.CROP, "minecraft:wheat");
-        map.put(SoundType.HARD_CROP, "minecraft:melon_stem");
-        map.put(SoundType.VINE, "minecraft:vine");
-        map.put(SoundType.NETHER_WART, "minecraft:nether_wart");
-        map.put(SoundType.LANTERN, "minecraft:lantern");
-        map.put(SoundType.STEM, "minecraft:crimson_stem");
-        map.put(SoundType.NYLIUM, "minecraft:crimson_nylium");
-        map.put(SoundType.FUNGUS, "minecraft:crimson_fungus");
-        map.put(SoundType.ROOTS, "minecraft:crimson_roots");
-        map.put(SoundType.SHROOMLIGHT, "minecraft:shroomlight");
-        map.put(SoundType.WEEPING_VINES, "minecraft:weeping_vines");
-        map.put(SoundType.TWISTING_VINES, "minecraft:twisting_vines");
-        map.put(SoundType.SOUL_SAND, "minecraft:soul_sand");
-        map.put(SoundType.SOUL_SOIL, "minecraft:soul_soil");
-        map.put(SoundType.BASALT, "minecraft:basalt");
-        map.put(SoundType.WART_BLOCK, "minecraft:nether_wart_block");
-        map.put(SoundType.NETHERRACK, "minecraft:netherrack");
-        map.put(SoundType.NETHER_BRICKS, "minecraft:nether_bricks");
-        map.put(SoundType.NETHER_SPROUTS, "minecraft:nether_sprouts");
-        map.put(SoundType.NETHER_ORE, "minecraft:nether_quartz_ore");
-        map.put(SoundType.BONE_BLOCK, "minecraft:bone_block");
-        map.put(SoundType.NETHERITE_BLOCK, "minecraft:netherite_block");
-        map.put(SoundType.ANCIENT_DEBRIS, "minecraft:ancient_debris");
-        map.put(SoundType.LODESTONE, "minecraft:lodestone");
-        map.put(SoundType.CHAIN, "minecraft:iron_chain");
-        map.put(SoundType.NETHER_GOLD_ORE, "minecraft:nether_gold_ore");
-        map.put(SoundType.GILDED_BLACKSTONE, "minecraft:gilded_blackstone");
-        map.put(SoundType.CANDLE, "minecraft:candle");
-        map.put(SoundType.AMETHYST, "minecraft:amethyst_block");
-        map.put(SoundType.AMETHYST_CLUSTER, "minecraft:amethyst_cluster");
-        map.put(SoundType.SMALL_AMETHYST_BUD, "minecraft:small_amethyst_bud");
-        map.put(SoundType.MEDIUM_AMETHYST_BUD, "minecraft:large_amethyst_bud");
-        map.put(SoundType.LARGE_AMETHYST_BUD, "minecraft:medium_amethyst_bud");
-        map.put(SoundType.TUFF, "minecraft:tuff");
-        map.put(SoundType.TUFF_BRICKS, "minecraft:tuff_bricks");
-        map.put(SoundType.POLISHED_TUFF, "minecraft:polished_tuff");
-        map.put(SoundType.CALCITE, "minecraft:calcite");
-        map.put(SoundType.DRIPSTONE_BLOCK, "minecraft:dripstone_block");
-        map.put(SoundType.POINTED_DRIPSTONE, "minecraft:pointed_dripstone");
-        map.put(SoundType.COPPER, "minecraft:copper_block");
-        map.put(SoundType.COPPER_BULB, "minecraft:copper_bulb");
-        map.put(SoundType.COPPER_GRATE, "minecraft:copper_grate");
-        map.put(SoundType.COPPER_GOLEM_STATUE, "minecraft:copper_golem_statue");
-        map.put(SoundType.CAVE_VINES, "minecraft:cave_vines");
-        map.put(SoundType.SPORE_BLOSSOM, "minecraft:spore_blossom");
-        map.put(SoundType.CACTUS_FLOWER, "minecraft:cactus_flower");
-        map.put(SoundType.AZALEA, "minecraft:azalea");
-        map.put(SoundType.FLOWERING_AZALEA, "minecraft:flowering_azalea");
-        map.put(SoundType.MOSS_CARPET, "minecraft:moss_carpet");
-        map.put(SoundType.PINK_PETALS, "minecraft:pink_petals");
-        map.put(SoundType.LEAF_LITTER, "minecraft:leaf_litter");
-        map.put(SoundType.MOSS, "minecraft:moss_block");
-        map.put(SoundType.BIG_DRIPLEAF, "minecraft:big_dripleaf");
-        map.put(SoundType.SMALL_DRIPLEAF, "minecraft:small_dripleaf");
-        map.put(SoundType.ROOTED_DIRT, "minecraft:rooted_dirt");
-        map.put(SoundType.HANGING_ROOTS, "minecraft:hanging_roots");
-        map.put(SoundType.AZALEA_LEAVES, "minecraft:azalea_leaves");
-        map.put(SoundType.SCULK_SENSOR, "minecraft:sculk_sensor");
-        map.put(SoundType.SCULK_CATALYST, "minecraft:sculk_catalyst");
-        map.put(SoundType.SCULK, "minecraft:sculk");
-        map.put(SoundType.SCULK_VEIN, "minecraft:sculk_vein");
-        map.put(SoundType.SCULK_SHRIEKER, "minecraft:sculk_shrieker");
-        map.put(SoundType.GLOW_LICHEN, "minecraft:glow_lichen");
-        map.put(SoundType.DEEPSLATE, "minecraft:deepslate");
-        map.put(SoundType.DEEPSLATE_BRICKS, "minecraft:deepslate_bricks");
-        map.put(SoundType.DEEPSLATE_TILES, "minecraft:deepslate_tiles");
-        map.put(SoundType.POLISHED_DEEPSLATE, "minecraft:polished_deepslate");
-        map.put(SoundType.FROGLIGHT, "minecraft:ochre_froglight");
-        map.put(SoundType.FROGSPAWN, "minecraft:frogspawn");
-        map.put(SoundType.MANGROVE_ROOTS, "minecraft:mangrove_roots");
-        map.put(SoundType.MUDDY_MANGROVE_ROOTS, "minecraft:muddy_mangrove_roots");
-        map.put(SoundType.MUD, "minecraft:mud");
-        map.put(SoundType.MUD_BRICKS, "minecraft:mud_bricks");
-        map.put(SoundType.PACKED_MUD, "minecraft:packed_mud");
-        map.put(SoundType.HANGING_SIGN, "minecraft:oak_hanging_sign");
-        map.put(SoundType.NETHER_WOOD_HANGING_SIGN, "minecraft:crimson_hanging_sign");
-        map.put(SoundType.BAMBOO_WOOD_HANGING_SIGN, "minecraft:bamboo_hanging_sign");
-        map.put(SoundType.BAMBOO_WOOD, "minecraft:bamboo_planks");
-        map.put(SoundType.NETHER_WOOD, "minecraft:crimson_planks");
-        map.put(SoundType.CHERRY_WOOD, "minecraft:cherry_planks");
-        map.put(SoundType.CHERRY_SAPLING, "minecraft:cherry_sapling");
-        map.put(SoundType.CHERRY_LEAVES, "minecraft:cherry_leaves");
-        map.put(SoundType.CHERRY_WOOD_HANGING_SIGN, "minecraft:cherry_hanging_sign");
-        map.put(SoundType.CHISELED_BOOKSHELF, "minecraft:chiseled_bookshelf");
-        map.put(SoundType.SHELF, "minecraft:oak_shelf");
-        map.put(SoundType.SUSPICIOUS_SAND, "minecraft:suspicious_sand");
-        map.put(SoundType.SUSPICIOUS_GRAVEL, "minecraft:suspicious_gravel");
-        map.put(SoundType.DECORATED_POT, "minecraft:decorated_pot");
-        map.put(SoundType.DECORATED_POT_CRACKED, "minecraft:decorated_pot");
-        map.put(SoundType.TRIAL_SPAWNER, "minecraft:trial_spawner");
-        map.put(SoundType.SPONGE, "minecraft:sponge");
-        map.put(SoundType.WET_SPONGE, "minecraft:wet_sponge");
-        map.put(SoundType.VAULT, "minecraft:vault");
-        map.put(SoundType.CREAKING_HEART, "minecraft:creaking_heart");
-        map.put(SoundType.HEAVY_CORE, "minecraft:heavy_core");
-        map.put(SoundType.COBWEB, "minecraft:cobweb");
-        map.put(SoundType.SPAWNER, "minecraft:spawner");
-        map.put(SoundType.RESIN, "minecraft:resin_block");
-        map.put(SoundType.RESIN_BRICKS, "minecraft:resin_bricks");
-        map.put(SoundType.IRON, "minecraft:iron_block");
-        map.put(SoundType.DRIED_GHAST, "minecraft:dried_ghast");
-        map.put(SoundType.SULFUR, "minecraft:sulfur");
-        map.put(SoundType.POTENT_SULFUR, "minecraft:potent_sulfur");
-        map.put(SoundType.SULFUR_SPIKE, "minecraft:sulfur_spike");
-        map.put(SoundType.CINNABAR, "minecraft:cinnabar");
-        map.put(SoundType.SHELF_MUSHROOM, "minecraft:shelf_mushroom");
-        map.put(SoundType.POPLAR_LEAVES, "minecraft:red_poplar_leaves");
-        map.put(SoundType.STRAW_BED, "minecraft:straw_bed");
-        map.put(SoundType.RED_SHRUB, "minecraft:red_shrub");
-
+        // Keep the same representative vanilla blocks as older FerroLoom versions where
+        // they still have the sound set; each entry is checked against its real sound set.
+        for (String path : PREFERRED_SOUND_BLOCKS) {
+            Block candidate = BuiltInRegistries.BLOCK.getValue(
+                    Identifier.fromNamespaceAndPath("minecraft", path));
+            if (candidate == null) {
+                continue;
+            }
+            Optional<ResourceKey<BlockSoundSet>> sound =
+                    candidate.defaultBlockState().getSounds();
+            if (sound.isPresent()) {
+                map.putIfAbsent(sound.get().identifier(), "minecraft:" + path);
+            }
+        }
+        // Every other vanilla sound set gets a real vanilla block with that exact set;
+        // a different sound is never substituted silently.
+        List<Map.Entry<ResourceKey<Block>, Block>> blocks =
+                new ArrayList<>(BuiltInRegistries.BLOCK.entrySet());
+        blocks.sort(Comparator.comparing(entry -> entry.getKey().identifier().toString()));
+        for (Map.Entry<ResourceKey<Block>, Block> entry : blocks) {
+            Identifier id = entry.getKey().identifier();
+            if (!"minecraft".equals(id.getNamespace())) {
+                continue;
+            }
+            Optional<ResourceKey<BlockSoundSet>> sound =
+                    entry.getValue().defaultBlockState().getSounds();
+            if (sound.isPresent()) {
+                map.putIfAbsent(sound.get().identifier(), id.toString());
+            }
+        }
         soundBlockIds = map;
         return map;
     }
 
-    private static boolean sameSound(SoundType a, SoundType b) {
-        return a.getVolume() == b.getVolume()
-                && a.getPitch() == b.getPitch()
-                && Objects.equals(a.getBreakSound(), b.getBreakSound())
-                && Objects.equals(a.getStepSound(), b.getStepSound())
-                && Objects.equals(a.getPlaceSound(), b.getPlaceSound())
-                && Objects.equals(a.getHitSound(), b.getHitSound())
-                && Objects.equals(a.getFallSound(), b.getFallSound());
+    private static String soundBlockId(BlockState state) {
+        Optional<ResourceKey<BlockSoundSet>> sound = state.getSounds();
+        if (sound.isEmpty()) {
+            return null;
+        }
+        return soundBlockIds().get(sound.get().identifier());
     }
 
-    private static String soundBlockId(SoundType sound) {
-        Map<SoundType, String> ids = soundBlockIds();
-        String mapped = ids.get(sound);
-        if (mapped != null) {
-            return mapped;
+    private static Map<BlockSetType, String> vanillaDoorTemplates;
+
+    private static Map<BlockSetType, String> vanillaDoorTemplates() {
+        Map<BlockSetType, String> map = vanillaDoorTemplates;
+        if (map != null) {
+            return map;
         }
-        // Custom SoundType instances built from the same events as a vanilla sound
-        // are represented by that vanilla block's sound too.
-        for (Map.Entry<SoundType, String> entry : ids.entrySet()) {
-            if (sameSound(entry.getKey(), sound)) {
-                return entry.getValue();
+        map = new LinkedHashMap<>();
+        for (String path : List.of(
+                "oak_door", "iron_door", "cherry_door", "crimson_door", "warped_door",
+                "bamboo_door", "copper_door")) {
+            Block candidate = BuiltInRegistries.BLOCK.getValue(
+                    Identifier.fromNamespaceAndPath("minecraft", path));
+            if (candidate != null && candidate.getClass() == DoorBlock.class) {
+                map.putIfAbsent(((DoorBlock) candidate).type(), "minecraft:" + path);
             }
         }
-        return null;
+        List<Map.Entry<ResourceKey<Block>, Block>> blocks =
+                new ArrayList<>(BuiltInRegistries.BLOCK.entrySet());
+        blocks.sort(Comparator.comparing(entry -> entry.getKey().identifier().toString()));
+        for (Map.Entry<ResourceKey<Block>, Block> entry : blocks) {
+            Identifier id = entry.getKey().identifier();
+            if (!"minecraft".equals(id.getNamespace())
+                    || entry.getValue().getClass() != DoorBlock.class) {
+                continue;
+            }
+            map.putIfAbsent(((DoorBlock) entry.getValue()).type(), id.toString());
+        }
+        vanillaDoorTemplates = map;
+        return map;
     }
 
     private static final Set<Class<?>> VARIANT_BLOCK_TEMPLATES = Set.of(
@@ -570,8 +583,12 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                     problems.add("door has no BlockSetType");
                     return null;
                 }
-                return vanillaTemplate(type.name() + "_door", DoorBlock.class, problems,
-                        "BlockSetType." + type.name());
+                String template = vanillaDoorTemplates().get(type);
+                if (template == null) {
+                    problems.add("no vanilla DoorBlock template for " + type);
+                    return null;
+                }
+                return template;
             }
             case "net.minecraft.world.level.block.FenceBlock":
                 return vanillaTemplate("oak_fence", FenceBlock.class, problems, "FenceBlock");
@@ -671,9 +688,12 @@ public final class FabricCommandAdapter implements FabricCommandBridge, FabricCo
                             + " does not enable it");
                 }
             }
-            String sound = soundBlockId(state.getSoundType());
+            String sound = soundBlockId(state);
             if (sound == null) {
-                problems.add("sound type " + state.getSoundType()
+                String soundSet = state.getSounds()
+                        .map(key -> key.identifier().toString())
+                        .orElse("<none>");
+                problems.add("block sound set " + soundSet
                         + " is not mapped to a vanilla block sound");
             }
             int mapColor = block.defaultMapColor().id;

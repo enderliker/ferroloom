@@ -367,7 +367,7 @@ def compile_bad_solid(tmp: Path) -> list[tuple[str, Path, str]]:
     ]
 
 
-HORIZON_PIN = "nightly-2026-12-20-c666da0"
+HORIZON_PIN = "nightly-2026-12-25-0342a42"
 
 
 def _launcher_data_dir() -> Path | None:
@@ -410,23 +410,23 @@ def _horizon_client_and_resources() -> tuple[Path, Path]:
         versions = launcher / "versions"
         client = versions / HORIZON_PIN / "horizon-client"
         if not client.is_file():
-            candidates = sorted(versions.glob("nightly-*-c666da0/horizon-client"))
+            candidates = sorted(versions.glob("nightly-*-0342a42/horizon-client"))
             if candidates:
                 client = candidates[-1]
     if not client.is_file():
-        raise RuntimeError(f"Horizon c666da0 client not found: {client}")
+        raise RuntimeError(f"Horizon 0342a42 client not found: {client}")
 
     if resources_override:
         resources = Path(resources_override).expanduser()
     else:
         candidates = [
-            client.parent / ".local" / "horizon-client" / "26.3",
+            client.parent / ".local" / "horizon-client" / "26.4.1",
         ]
         if launcher is not None:
             candidates.extend(
                 sorted(
                     (launcher / "versions").glob(
-                        "nightly-*-c666da0/.local/horizon-client/26.3"
+                        "nightly-*-0342a42/.local/horizon-client/26.4.1"
                     )
                 )
             )
@@ -440,7 +440,7 @@ def _horizon_client_and_resources() -> tuple[Path, Path]:
         )
     if not (resources / "horizon-resources.json").is_file():
         raise RuntimeError(
-            f"prepared Horizon 26.3 resources not found: {resources}; "
+            f"prepared Horizon 26.4.1 resources not found: {resources}; "
             "set FERROLOOM_HORIZON_RESOURCES"
         )
     return client, resources
@@ -636,6 +636,10 @@ def main() -> None:
                     declaration,
                 )
                 assert declaration.get("item", True) is True, declaration
+                assert declaration["properties"]["sounds"] == "minecraft:oak_planks", (
+                    block_id,
+                    declaration,
+                )
                 assert f"data/{MOD_ID}/horizon/item/{block_id}.json" not in names
                 assert f"assets/{MOD_ID}/blockstates/{block_id}.json" in names
                 assert f"assets/{MOD_ID}/items/{block_id}.json" in names
@@ -713,7 +717,7 @@ def main() -> None:
         )
 
         # forceSolidOn is accepted only when the chosen vanilla template already
-        # enables it (walls/fences/gates in pin c666da0), while forceSolidOff and
+        # enables it (walls/fences/gates in pin 0342a42), while forceSolidOff and
         # unsupported templates must be rejected by both generator and analyzer.
         for label, bad_solid_jar, expected_flag in compile_bad_solid(tmp):
             analyzer = analyze_jar(bad_solid_jar)

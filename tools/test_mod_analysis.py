@@ -188,7 +188,7 @@ def main() -> None:
             "entrypoints": {"main": ["dev.ferroloom.fixture.analysis.SimpleAnalysisMod"]},
             "depends": {
                 "fabricloader": ">=0.20.1",
-                "minecraft": "~26.3",
+                "minecraft": "~26.4",
                 "java": ">=21",
                 "fabric-api": "*",
             },
