@@ -461,6 +461,19 @@ VARIANT_BLOCK_TEMPLATE_NAMES = {
     "net/minecraft/world/level/block/WallBlock": "muro",
 }
 
+# Chosen vanilla templates in the pinned 26.3 data (block-properties.nbt):
+# all walls, fence gates and minecraft:oak_fence have forceSolidOn; doors,
+# stairs, slabs and minecraft:stone do not. Keep this in sync with the adapter's
+# blockTemplate() mapping and forceSolidOn check.
+FORCE_SOLID_ON_TEMPLATE_CLASSES = {
+    "net/minecraft/world/level/block/FenceBlock",
+    "net/minecraft/world/level/block/FenceGateBlock",
+    "net/minecraft/world/level/block/WallBlock",
+}
+ALL_BLOCK_TEMPLATE_CLASSES = VARIANT_BLOCK_TEMPLATES | {
+    "net/minecraft/world/level/block/Block",
+}
+
 BLOCK_API_CLASSES = {
     "net/minecraft/world/level/block/Block",
     "net/minecraft/world/level/block/BlockBehaviour",
@@ -1339,7 +1352,10 @@ def analyze_jar(path: Path) -> Analysis:
                 if member not in ALLOWED_ITEM_PROPERTY_METHODS:
                     unsupported_item_props.add(member)
             elif owner == "net/minecraft/world/level/block/state/BlockBehaviour$Properties":
-                if member not in ALLOWED_BLOCK_PROPERTY_METHODS:
+                if member not in ALLOWED_BLOCK_PROPERTY_METHODS and member not in {
+                    "forceSolidOn",
+                    "forceSolidOff",
+                }:
                     unsupported_block_props.add(member)
             elif owner == "net/minecraft/commands/CommandSourceStack":
                 if member not in ALLOWED_COMMAND_SOURCE_METHODS:
@@ -1365,6 +1381,55 @@ def analyze_jar(path: Path) -> Analysis:
                 "newInstance",
             }:
                 reflection_used = True
+        force_solid_on_classes = sorted(
+            info.name
+            for info in classes.values()
+            if any(
+                owner == "net/minecraft/world/level/block/state/BlockBehaviour$Properties"
+                and member == "forceSolidOn"
+                for owner, member, _descriptor in info.method_refs
+            )
+        )
+        force_solid_off_classes = sorted(
+            info.name
+            for info in classes.values()
+            if any(
+                owner == "net/minecraft/world/level/block/state/BlockBehaviour$Properties"
+                and member == "forceSolidOff"
+                for owner, member, _descriptor in info.method_refs
+            )
+        )
+        if force_solid_off_classes:
+            analysis.block(
+                "usa forceSolidOff, que no es representable (el generador lo rechaza siempre)"
+            )
+        if force_solid_on_classes:
+            rejected: list[tuple[str, list[str]]] = []
+            accepted = False
+            for class_name in force_solid_on_classes:
+                info = classes[class_name]
+                block_templates = sorted(
+                    ref for ref in info.class_refs if ref in ALL_BLOCK_TEMPLATE_CLASSES
+                )
+                candidates = block_templates or sorted(
+                    ref for ref in class_refs_all if ref in ALL_BLOCK_TEMPLATE_CLASSES
+                )
+                if any(ref in FORCE_SOLID_ON_TEMPLATE_CLASSES for ref in candidates):
+                    accepted = True
+                else:
+                    rejected.append((class_name, candidates))
+            for class_name, candidates in rejected:
+                templates = ", ".join(candidates) if candidates else "ninguna"
+                analysis.block(
+                    "usa forceSolidOn con una plantilla de bloque que no lo activa en "
+                    f"vanilla 26.3 (pin c666da0): {class_name} ({templates}); solo se acepta "
+                    "en FenceBlock, FenceGateBlock y WallBlock"
+                )
+            if accepted and not rejected:
+                analysis.support(
+                    "forceSolidOn coincide con la plantilla vanilla elegida que ya lo activa "
+                    "en el pin c666da0"
+                )
         if unsupported_item_props:
             names = ", ".join(sorted(unsupported_item_props))
             analysis.caveat(

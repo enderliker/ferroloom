@@ -38,7 +38,8 @@ STATE_SCHEMA = 1
 # Bump whenever generation compatibility/normalization rules change: intact
 # .hmod files from older rules must be regenerated before they are trusted.
 # v2: legacy block_state_property conditions are emitted as 26.3 match_block.
-GENERATION_VERSION = 2
+# v3: forceSolidOn accepted when the chosen vanilla template already enables it.
+GENERATION_VERSION = 3
 DEFAULT_OUT = sys.stdout
 
 
