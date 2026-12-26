@@ -172,6 +172,129 @@ def main() -> None:
         )
         assert "getShape" in err.getvalue(), err.getvalue()
 
+        def rewrite_jar(source: Path, target: Path, replace: dict[str, bytes]) -> None:
+            with zipfile.ZipFile(source) as source_zip, zipfile.ZipFile(
+                target, "w", compression=zipfile.ZIP_DEFLATED
+            ) as target_zip:
+                for name in source_zip.namelist():
+                    target_zip.writestr(name, replace.get(name, source_zip.read(name)))
+
+        legacy_loot = {
+            "type": "minecraft:block",
+            "pools": [
+                {
+                    "rolls": 1,
+                    "conditions": [{"condition": "minecraft:survives_explosion"}],
+                    "entries": [
+                        {
+                            "type": "minecraft:item",
+                            "functions": [
+                                {
+                                    "function": "minecraft:set_count",
+                                    "conditions": [
+                                        {
+                                            "condition": "minecraft:block_state_property",
+                                            "block": f"{MOD_ID}:test_slab",
+                                            "properties": {"type": "double"},
+                                        }
+                                    ],
+                                    "count": 2.0,
+                                    "add": False,
+                                },
+                                {"function": "minecraft:explosion_decay"},
+                            ],
+                            "name": f"{MOD_ID}:test_slab",
+                        }
+                    ],
+                }
+            ],
+        }
+        legacy_jar = tmp / "legacy-loot.jar"
+        rewrite_jar(
+            jar,
+            legacy_jar,
+            {
+                f"data/{MOD_ID}/loot_table/blocks/test_slab.json": json.dumps(
+                    legacy_loot
+                ).encode("utf-8"),
+            },
+        )
+        legacy_hmod = generate_content_mod(
+            legacy_jar, tmp / "legacy-out", game_classpath=game_classpath
+        )
+        with zipfile.ZipFile(legacy_hmod) as archive:
+            slab_loot = json.loads(
+                archive.read(f"data/{MOD_ID}/loot_table/blocks/test_slab.json")
+            )
+        slab_entry = slab_loot["pools"][0]["entries"][0]
+        assert "functions" not in slab_entry, slab_entry
+        assert slab_entry["modifier"][0]["type"] == "minecraft:set_count", slab_entry
+        assert slab_entry["modifier"][0]["conditions"][0]["type"] == (
+            "minecraft:block_state_property"
+        ), slab_entry
+        assert slab_entry["modifier"][1] == {"type": "minecraft:explosion_decay"}
+        assert slab_loot["pools"][0]["conditions"] == [
+            {"type": "minecraft:survives_explosion"}
+        ]
+        legacy_analysis = analyze_jar(legacy_jar)
+        assert legacy_analysis.verdict == "compatible", (
+            legacy_analysis.blockers,
+            legacy_analysis.partial,
+        )
+        assert any(
+            "legacy traducidas" in reason for reason in legacy_analysis.supported
+        ), legacy_analysis.supported
+
+        bad_loot_jar = tmp / "bad-loot.jar"
+        rewrite_jar(
+            jar,
+            bad_loot_jar,
+            {
+                f"data/{MOD_ID}/loot_table/blocks/test_stairs.json": json.dumps(
+                    {
+                        "type": "minecraft:block",
+                        "pools": [
+                            {
+                                "conditions": [
+                                    {"condition": "minecraft:unknown_loot_condition"}
+                                ],
+                                "entries": [
+                                    {
+                                        "type": "minecraft:item",
+                                        "name": f"{MOD_ID}:test_stairs",
+                                    }
+                                ],
+                                "rolls": 1,
+                            }
+                        ],
+                    }
+                ).encode("utf-8"),
+            },
+        )
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            try:
+                generate_content_mod(
+                    bad_loot_jar, tmp / "bad-loot-out", game_classpath=game_classpath
+                )
+            except RuntimeError as exc:
+                loot_message = str(exc)
+            else:
+                raise AssertionError("unsupported loot condition unexpectedly generated content")
+        assert "unknown_loot_condition" in loot_message, loot_message
+        assert "refusing to install content whose drops would be lost" in loot_message, (
+            loot_message
+        )
+        assert not (tmp / "bad-loot-out" / f"{MOD_ID}.hmod").exists()
+        bad_loot_analysis = analyze_jar(bad_loot_jar)
+        assert bad_loot_analysis.verdict == "no compatible", (
+            bad_loot_analysis.blockers,
+            bad_loot_analysis.partial,
+        )
+        assert any(
+            "unknown_loot_condition" in reason for reason in bad_loot_analysis.blockers
+        ), bad_loot_analysis.blockers
+
     print("Block variants content test passed.")
 
 

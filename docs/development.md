@@ -57,6 +57,7 @@ python3 tools/build_real_api_mod.py
 # 4. Pruebas automáticas.
 python3 tools/test_bridge.py
 python3 tools/test_block_variants.py
+python3 tools/test_loot_tables.py
 python3 tools/test_real_api.py
 python3 tools/test_command_context.py
 python3 tools/test_item_use.py
@@ -82,6 +83,7 @@ Resultados esperados:
 
 - `tools/test_bridge.py`: `All 8 bridge tests passed.`
 - `tools/test_block_variants.py`: `Block variants content test passed.`
+- `tools/test_loot_tables.py`: `Loot table compatibility test passed.`
 - `tools/test_real_api.py`: `Real API command bridge test passed.`
 - `tools/test_command_context.py`: `Command context bridge test passed.` (contexto de
   jugador, `minecraft:play_time`, niveles 0/4, comando restringido con `requires()`,

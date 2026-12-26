@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fabric_json import loads_fabric_json
+from loot_tables import LootTableError, normalize_loot_table
 
 HORIZON_ID = re.compile(r"^[a-z0-9_]{1,64}$")
 TARGET_VERSIONS = {
@@ -1030,6 +1031,8 @@ def analyze_jar(path: Path) -> Analysis:
         own_data = [n for n in copied if n.startswith("data/") and not n.startswith("data/minecraft/")]
         copied_recipes: list[str] = []
         copied_tags: list[str] = []
+        copied_loot_tables: list[str] = []
+        translated_loot_tables: list[str] = []
         worldgen_files: list[str] = []
         function_files: list[str] = []
         resource_problems: list[str] = []
@@ -1061,11 +1064,31 @@ def analyze_jar(path: Path) -> Analysis:
                                     f"receta {entry} usa tipo de receta no vanilla {recipe_type!r}; "
                                     "no representable sin código Java"
                                 )
+                        elif kind in ("loot_table", "loot_tables"):
+                            try:
+                                _normalized, loot_changes = normalize_loot_table(
+                                    parsed, label=entry
+                                )
+                            except LootTableError as exc:
+                                analysis.block(
+                                    f"loot table incompatible con Horizon: {exc}"
+                                )
+                            else:
+                                copied_loot_tables.append(entry)
+                                if loot_changes or kind == "loot_tables":
+                                    translated_loot_tables.append(entry)
 
         if copied_recipes:
             analysis.support(f"{len(copied_recipes)} receta(s) de data pack en namespaces copiados")
         if copied_tags:
             analysis.support(f"{len(copied_tags)} tag(s) en namespaces copiados")
+        if copied_loot_tables:
+            analysis.support(f"{len(copied_loot_tables)} loot table(s) compatibles con Horizon")
+        if translated_loot_tables:
+            analysis.support(
+                f"{len(translated_loot_tables)} loot table(s) con condiciones/funciones "
+                "legacy traducidas a la forma que evalúa Horizon"
+            )
         item_assets = [
             n
             for n in own_assets

@@ -23,6 +23,9 @@ RUNNABLE = {
     "test_fetch_jvm_libs.py": (
         "prueba reintentos y backoff del descargador con un servidor HTTP local; no usa red externa"
     ),
+    "test_loot_tables.py": (
+        "prueba la normalización de loot tables legacy y el rechazo de condiciones/funciones no soportadas; no usa Minecraft"
+    ),
 }
 
 SKIPPED = {

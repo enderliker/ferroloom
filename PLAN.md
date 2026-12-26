@@ -4486,6 +4486,15 @@ Sin modificar el pin de Horizon (`c666da0`) ni `v0.1.0`:
   - `Bridge.modNamespaces` no reclama el namespace `c` de tags de convención Fabric
     (Horizon rechaza declararlo en el manifiesto; el generador sigue copiando sus
     tags sin incluirlo en `namespaces`).
+- **Loot tables legacy**: `tools/loot_tables.py` normaliza las tablas de botín de los
+  mods antes de copiarlas al `.hmod`: objetos de condición con clave `condition` →
+  `type`, cadenas de funciones `functions` → `modifier`, funciones con clave
+  `function` → `type`, `match_tool` antiguo (`enchantments`/`enchantment`, `items` en
+  lista de un elemento) → `predicates.minecraft:enchantments`/`enchantments`/cadena,
+  y rutas `loot_tables/` → `loot_table/`. También rechaza con un error explícito
+  cualquier condición, función o tipo de entrada que Horizon no evalúe; nunca instala
+  un bloque cuyos drops pudieran perderse o cambiar en silencio. El analizador usa la
+  misma validación/normalización.
 - **Fixture propio** (`tests/fixtures/block-variants`, `tools/build_block_variants_mod.py`
   y `tools/test_block_variants.py`): registra puerta, valla, puerta de valla,
   escalera, losa y muro con `BlockItem`, recursos y su test de generación/rechazo de
@@ -4495,13 +4504,18 @@ Sin modificar el pin de Horizon (`c666da0`) ni `v0.1.0`:
 
 Ejecutadas en local:
 
-- Todos los `tools/test_*.py` (15 scripts) pasan: `test_block_variants.py` genera las
+- Todos los `tools/test_*.py` (16 scripts) pasan: `test_block_variants.py` genera las
   6 variantes con sus plantillas, tags, blockstates, modelos, loot tables y rechaza la
-  subclase con `getShape` sobrescrito; `test_mod_analysis.py` cubre metadatos con
-  saltos de línea, comentarios/comas finales rechazados, `Abilities`/`Ingredient` y
-  `Item` con override; el resto de pruebas de bridge, comandos, ítems, contenido,
-  sincronización, resource loader, sonidos, pestañas, BlockItem vanilla y access
-  wideners también pasa.
+  subclase con `getShape` sobrescrito; además comprueba la traducción de una loot table
+  legacy y el rechazo de una condición desconocida por generador y analizador.
+  `test_loot_tables.py` cubre condiciones legacy, `functions`→`modifier`, losa doble
+  (`block_state_property` + `set_count` + `explosion_decay`), `survives_explosion`,
+  `silk touch` (`match_tool` antiguo y predicado con nombre) y el rechazo de
+  condiciones/funciones/entradas no soportadas; `test_mod_analysis.py` cubre metadatos
+  con saltos de línea, comentarios/comas finales rechazados, `Abilities`/`Ingredient`,
+  `Item` con override y loot tables legacy/incompatibles; el resto de pruebas de
+  bridge, comandos, ítems, contenido, sincronización, resource loader, sonidos,
+  pestañas, BlockItem vanilla y access wideners también pasa.
 - `cargo fmt -- --check`, `cargo clippy --offline --all-targets -- -D warnings` y
   `cargo test --offline`: 47 tests Rust pasan.
 
@@ -4533,9 +4547,33 @@ Licencias MIT comprobadas en `fabric.mod.json`/Modrinth:
 
 | Mod (versión) | ID | Analizador | Generación / ejecución |
 |---|---|---|---|
-| New Slabs, Stairs & Walls 2.0.23 | `newwalls` | `parcial`, 0 bloqueos | Genera **66 bloques** (0 ítems separados: los `BlockItem` son implícitos; 1119 ficheros) y arranca. En mundo temporal `NewWalls8`: 17 comprobaciones de colocación/estado/rotura correctas (escalera, losa, muro, valla, puerta de valla con apertura y bloque simple). Drops: solo `calcite_slab` se recogió; el resto de sus loot tables usan `conditions` con `{"condition":"minecraft:survives_explosion"}`, formato que Horizon no evalúa, mientras la losa no tiene esa condición. |
+| New Slabs, Stairs & Walls 2.0.23 | `newwalls` | `parcial`, 0 bloqueos; 66 loot tables legacy detectadas y normalizables | Genera **66 bloques** (0 ítems separados: los `BlockItem` son implícitos; 1119 ficheros) y arranca. En mundo temporal `LootAll1` con supervivencia y pico de diamante: **66/66 bloques** colocados, rotos y con 1 drop recogido, y **13/13 losas dobles** (`type=double`) colocadas, rotas y con 2 drops recogidos; 171 comprobaciones `/execute if block`, 0 errores. |
 | MoreBricks 2.0.0+26.3 | `morebricks` | `parcial` (`forceSolidOn`) | El generador rechaza el paquete: los muros invocan `forceSolidOn` (no representable), sus bloques se omiten y las referencias en tags/loot tables impiden generar un paquete parcial. No se ejecutó en juego. |
 | Log Stairs & Slabs 0.3.1+mc26.3 | `logstairs` | `parcial` (sin bloqueos tras aceptar `Abilities`) | Falla en `onInitialize`: `RuntimeException: Not a hookable fire block: Block{minecraft:fire}` desde `FlammableBlockRegistry`; el Mixin de `fabric-content-registries-v0` no se aplica en el bridge. No se ejecutó en juego. |
+
+**Loot tables legacy observadas en New Slabs, Stairs & Walls.** Sin la normalización,
+Horizon no evalúa dos formas antiguas del jar:
+
+- **53 tablas** (todos los bloques no-losa) usan en el pool
+  `"conditions": [{"condition": "minecraft:survives_explosion"}]`. Horizon lee `type`
+  en los objetos de condición y no `condition`; al obtener una condición desconocida
+  devuelve `false` y omite el pool completo, por lo que el bloque no suelta nada.
+- **13 tablas de losa** usan `"functions"` en la entrada, pero Horizon solo lee
+  `"modifier"`; por tanto ignora `minecraft:set_count` (que debe dar 2 en
+  `type=double`), `minecraft:explosion_decay` y la condición
+  `{"condition":"minecraft:block_state_property", ...}` (clave `condition` en lugar
+  de `type`). La losa normal suelta 1 bien, pero la doble también soltaría 1 y las
+  explosiones no aplicarían `explosion_decay`.
+- El generador traduce esas formas equivalentes a las que sí evalúa Horizon
+  (`condition`→`type`, `functions`→`modifier`, `function`→`type`), conservando
+  `survives_explosion`, `block_state_property` con `block`/`properties`, `set_count`
+  con `count=2` y `explosion_decay`; para `silk touch`, traduce el `match_tool`
+  antiguo (`enchantments`/`enchantment` y `items` en lista de un elemento) a
+  `predicates.minecraft:enchantments`/`enchantments`/cadena o lo conserva si ya es un
+  predicado con nombre. Cualquier condición, función o entrada no soportada se
+  rechaza con mensaje explícito en generador y analizador (ver `tools/loot_tables.py`
+  y `test_loot_tables.py`). NewWalls generó 105 constructos legacy traducidos; sus 66
+  loot tables quedaron normalizadas en el `.hmod`.
 
 Descartados antes de ejecutar por reglas de representabilidad: `gimme-some-block-variants`
 (`ButtonBlock`/`PressurePlateBlock`), `terracotta-things` (subclase de losa con métodos
@@ -4547,7 +4585,9 @@ y Universal Wood (Mixins, block entities y lógica propia).
 - Variantes de bloque vanilla implementadas y verificadas de extremo a extremo con el
   fixture propio (colocar, abrir, conectar, romper y drops). Un mod MIT real
   (`newwalls`) demuestra el flujo completo de generación/carga/colocación/estados/
-  rotura, con la limitación de drops descrita por el formato de sus loot tables.
+  rotura y drops: sus 66 bloques y sus 13 losas dobles se probaron en supervivencia
+  con los drops correctos, incluidas las condiciones/funciones legacy traducidas y el
+  rechazo de construcciones no soportadas.
 - `ferroloom-test` se actualizó sin abrir el juego: runtime del bridge en
   `ferroloom/bridge`, `sync_content_mods.py` con 5 mods sin cambios, 2 omitidos y 0
   fallos; los 68 ficheros de `saves/` conservaron el mismo SHA-256 antes y después y

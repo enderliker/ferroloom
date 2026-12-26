@@ -21,6 +21,7 @@ from pathlib import Path
 from build_real_api_mod import GAME_CLASSPATH_FILE, build_real_api_mod
 from common import BUILD, ROOT
 from fabric_json import loads_fabric_json
+from loot_tables import LootTableError, normalize_copied_loot_tables
 from test_bridge import BridgeProcess
 
 HORIZON_ID = re.compile(r"^[a-z0-9_]{1,64}$")
@@ -334,6 +335,19 @@ def generate_content_mod(
     files: dict[str, bytes] = {}
     with zipfile.ZipFile(mod_jar) as jar:
         _copy_mod_files(jar, namespaces, files)
+    try:
+        loot_changes = normalize_copied_loot_tables(files, mod_id=metadata["id"])
+    except LootTableError as exc:
+        raise RuntimeError(
+            f"mod {metadata['id']} has a loot table Horizon cannot evaluate correctly: "
+            f"{exc}; refusing to install content whose drops would be lost or changed"
+        ) from exc
+    if loot_changes:
+        print(
+            f"[ferroloom] normalized {len(loot_changes)} legacy loot-table construct(s) "
+            f"in {metadata['id']}",
+            file=sys.stderr,
+        )
 
     blocks = content_report.get("blocks", [])
     declared_blocks: list[dict] = []

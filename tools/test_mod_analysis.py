@@ -279,6 +279,97 @@ def main() -> None:
         assert not any("Abilities" in reason for reason in api_refs.blockers), api_refs.blockers
         assert not any("Ingredient" in reason for reason in api_refs.blockers), api_refs.blockers
 
+        # Legacy loot-table spellings are translated by the generator, so the
+        # analyzer must accept them; unsupported conditions must block in both.
+        legacy_loot = {
+            "type": "minecraft:block",
+            "pools": [
+                {
+                    "conditions": [{"condition": "minecraft:survives_explosion"}],
+                    "entries": [
+                        {
+                            "type": "minecraft:item",
+                            "functions": [
+                                {
+                                    "function": "minecraft:set_count",
+                                    "condition": {
+                                        "condition": "minecraft:block_state_property",
+                                        "block": "ferroloom_analysis:simple_item",
+                                        "properties": {"type": "double"},
+                                    },
+                                    "count": 2,
+                                },
+                                {"function": "minecraft:explosion_decay"},
+                            ],
+                            "name": "ferroloom_analysis:simple_item",
+                        }
+                    ],
+                    "rolls": 1,
+                }
+            ],
+        }
+        loot_metadata = dict(metadata)
+        loot_metadata["id"] = "ferroloom_analysis_loot"
+        loot_metadata["entrypoints"] = {
+            "main": ["dev.ferroloom.fixture.analysis.SimpleAnalysisMod"]
+        }
+        loot_jar = compile_jar(
+            tmp / "loot-legacy",
+            {
+                "dev/ferroloom/fixture/analysis/SimpleAnalysisMod.java": SIMPLE_SOURCE.replace(
+                    "__MARKER__", str(tmp / "loot-marker.txt")
+                )
+            },
+            loot_metadata,
+            {
+                "data/ferroloom_analysis/loot_tables/blocks/simple_item.json": json.dumps(
+                    legacy_loot
+                )
+            },
+        )
+        loot_analysis = analyze_jar(loot_jar)
+        assert loot_analysis.verdict == "compatible", (
+            loot_analysis.blockers,
+            loot_analysis.partial,
+        )
+        assert any("legacy traducidas" in reason for reason in loot_analysis.supported), (
+            loot_analysis.supported
+        )
+
+        bad_loot = {
+            "type": "minecraft:block",
+            "pools": [
+                {
+                    "conditions": [{"condition": "minecraft:unknown_loot_condition"}],
+                    "entries": [{"type": "minecraft:item", "name": "minecraft:stone"}],
+                    "rolls": 1,
+                }
+            ],
+        }
+        bad_loot_jar = compile_jar(
+            tmp / "loot-bad",
+            {
+                "dev/ferroloom/fixture/analysis/SimpleAnalysisMod.java": SIMPLE_SOURCE.replace(
+                    "__MARKER__", str(tmp / "bad-loot-marker.txt")
+                )
+            },
+            loot_metadata,
+            {
+                "data/ferroloom_analysis/loot_table/blocks/simple_item.json": json.dumps(
+                    bad_loot
+                )
+            },
+        )
+        bad_loot_analysis = analyze_jar(bad_loot_jar)
+        assert bad_loot_analysis.verdict == "no compatible", (
+            bad_loot_analysis.blockers,
+            bad_loot_analysis.partial,
+        )
+        assert any(
+            "unknown_loot_condition" in reason and "loot table incompatible" in reason
+            for reason in bad_loot_analysis.blockers
+        ), bad_loot_analysis.blockers
+
         # Unsupported registry: definite blocker (no compatible, exit 2).
         potion_metadata = dict(metadata)
         potion_metadata["id"] = "ferroloom_analysis_potion"
