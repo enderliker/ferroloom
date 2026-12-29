@@ -4764,3 +4764,697 @@ de salida 0):
 - **`forceSolidOn` de los muros**: los muros usan la plantilla `cobblestone_wall`
   (que ya tiene `forceSolidOn` en el pin); no se emite propiedad extra y el mundo abre
   sin errores de datapack ni de bloques.
+
+## 33. Tarea 23: preparación de la versión 0.2.0
+
+Fecha: 2026-12-26. Sin funciones nuevas. Rama `release/0.2.0` creada desde `master`
+(`f470934`) sin tocar la etiqueta `v0.1.0` ni el pin de Horizon (`c666da0`).
+
+### 33.1 Manifiestos, changelog y documentación
+
+- Versión `0.2.0` en `horizon-mod.toml`, `Cargo.toml`, `Cargo.lock` (paquete
+  `mod-ferroloom`), `BRIDGE_VERSION` de `Bridge.java` y textos de versión de
+  `tools/install_linux.sh`.
+- Nuevo `CHANGELOG.md` con 0.2.0 (contexto de jugador en comandos, variantes de bloque
+  vanilla, `forceSolidOn` heredado de plantilla, normalización de loot tables legacy,
+  analizador y sincronización) y 0.1.0.
+- `README.md` actualizado a 0.2.0: mods probados separando lo comprobado con ventana
+  (solo resultados de 0.1.0, no repetidos con ventana en 0.2.0) de lo comprobado sin
+  ventana (`--headless` en instancias temporales), alcance y límites de 0.2; se indica
+  que `install_linux.sh --headless` se verificó desde un clon limpio y que la ruta
+  interactiva con ventana no se ejecutó en esta verificación.
+- `docs/development.md` (47 tests Rust, versión 0.2.0, pruebas de CI actualizadas) y
+  `THIRD_PARTY_NOTICES.md` (tabla de mods probados al día).
+
+### 33.2 `tools/install_linux.sh` desde un clon limpio
+
+Clon limpio de la rama `release/0.2.0` (`0e3b218`), con launcher home, `HORIZON_HOME`
+y `XDG_*` temporales aislados (sin tocar instancias ni mundos reales):
+
+```sh
+./tools/install_linux.sh --instance fl-release-020 --world FL020Test --headless
+```
+
+Resultado: exit 0 tras crear la instancia nueva y compilar/instalar el nativo
+`native-c666da0-9836565ca91d`; `sync: 0 generated, 0 unchanged, 1 skipped, 0 removed,
+0 failed`; el cliente abrió `FL020Test`, `latest.log` muestra `bridge hello:
+protocol=6 bridge=0.2.0` y `bridge ready (mods=1)`, y el crash report (timeout
+conocido) lista `Native Mods: ferroloom 0.2.0, horizon_inventory 0.1.0`. La ruta con
+ventana (`horizon-launcher play`) no se ejecutó.
+
+### 33.3 Actualización desde 0.1.0 en una instancia temporal
+
+Instancia temporal nueva `fl-upgrade-010` creada con un clon limpio de `v0.1.0`
+(`c832e54`) mediante `./tools/install_linux.sh --instance fl-upgrade-010 --world
+UpgradeBase --mods-dir <mods> --headless`, con los jars de Compressed Blocks 1.0.3,
+Craft Infested Blocks 1.0.0, Unobtainable Blocks 1.4.0+mc26.3, Stacked Blocks
+26.09.15-26.3-fabric y `ferroloom_content` (más el mod de ejemplo). El estado
+generado por 0.1.0 no tenía `generator_version`.
+
+- En el mundo `UpgradeBase` se colocaron con `--headless` y el arnés de comandos los
+  bloques `ferroloom_content:ruby_ore` y `stackedblocks:stacked_stone_blocks` usando
+  `use_block`; ambas comprobaciones `/execute if block` pasaron antes de actualizar.
+- Actualización: `tools/install_dev.py` del clon 0.2.0, `tools/sync_content_mods.py`
+  del clon 0.2.0 y compilación/instalación del nativo 0.2.0
+  (`native-c666da0-9836565ca91d`) sobre la misma instancia. El sync informó
+  `5 generated, 0 unchanged, 1 skipped, 0 removed, 0 failed`: los 5 paquetes
+  generados pasaron a `generator_version = 3` y cambiaron de SHA-256 (regenerados);
+  `ferroloom-example` siguió `skipped`.
+- Al reabrir `UpgradeBase` con 0.2.0 (`--headless`, exit 0), el log mostró
+  `bridge hello: protocol=6 bridge=0.2.0`, `bridge ready (mods=6)`, `entrypoint ok` de
+  los mods, `Welcome, Player90638!`, `Horizon: content from 7 mod(s)` y el aviso
+  esperado de que el mundo se guardó con `ferroloom 0.1.0`; sin errores de datapack ni
+  de loot tables. Las dos comprobaciones `/execute if block` de los bloques colocados
+  pasaron (tras `/tp @s 2.5 100 0.5` en la comprobación final), `/give @s
+  compressed_blocks:compressed_stone` funcionó, `/recipe give @s
+  craft_infested_blocks:infested_stone` desbloqueó la receta en la primera apertura
+  posterior y `/floom hello Ender` fue recibido por `ferroloom-example`.
+
+### 33.4 Pruebas locales
+
+- `cargo +1.99.1 test --offline`: 47 tests pasan; `cargo +1.99.1 fmt -- --check` y
+  `cargo +1.99.1 clippy --offline --all-targets -- -D warnings` limpios;
+  `bash -n tools/install_linux.sh` limpio.
+- `python3 tools/ci_python_tests.py`: `test_bridge.py` (8 tests), `test_fetch_jvm_libs.py`
+  (5 tests) y `test_loot_tables.py` pasan; los 13 tests que requieren Minecraft local
+  se muestran como omitidos.
+- `python3 tools/test_block_variants.py`, `python3 tools/test_command_context.py` y
+  `python3 tools/test_sync_content_mods.py`: pasan tras los cambios de versión.
+
+## 34. Incidencia de `horizon-launcher play`: el mod nativo no se cargaba con ventana
+
+Fecha: 2026-12-26. Rama `release/0.2.0`, sin publicar ni etiquetar. El usuario probó
+con ventana `./tools/install_linux.sh --instance prueba-020 --world Prueba020
+--mods-dir ...`: los bloques de contenido cargaban, pero no había saludo, `/floom` ni
+`/playtime`, y `prueba-020/logs/latest.log` no tenía líneas `[ferroloom]`.
+
+### 34.1 Causa comprobada
+
+- La instancia `prueba-020` estaba fijada a `native-c666da0-9836565ca91d`, cuyo
+  `native-mods.json` sí contenía `ferroloom 0.2.0` y `libmod_ferroloom.so`. Pero la
+  instancia **no tenía** `<game-dir>/horizon-native-mods/ferroloom.hmod` ni la línea
+  `mod.ferroloom:true` en `horizon-mods.txt` (solo los mods de contenido).
+- En el launcher (`horizon/launcher/src/instances.rs::resolve_version`), si no hay
+  ningún mod nativo instalado y activado en la instancia, la versión nativa se sustituye
+  por su versión base (`unmodded_base`). Así `horizon-launcher play --instance
+  prueba-020` ejecutó el binario base
+  `versions/nightly-2026-12-20-c666da0/horizon-client` (215 564 728 bytes, sin
+  `native-mods.json` ni `libmod_ferroloom.so`), no el nativo
+  `versions/native-c666da0-9836565ca91d/horizon-client` (1 132 520 bytes); por eso el
+  log mostraba `Horizon Nightly 2026-12-20 · c666da0` y ninguna línea `[ferroloom]`.
+  `horizon-launcher mods list --instance prueba-020 --json` devolvía `[]`.
+- La ruta `--headless` de `install_linux.sh` invocaba directamente el binario nativo de
+  `versions/native-.../horizon-client` con `--headless`, saltándose la resolución del
+  launcher; por eso sí cargaba FerroLoom (`bridge hello: protocol=6 bridge=0.2.0`).
+- `tools/install_linux.sh` llamaba a `horizon-launcher native-build <carpeta>`, que
+  compila y selecciona la versión nativa pero no instala el `.hmod` en
+  `horizon-native-mods/` ni activa `mod.ferroloom:true` en la instancia.
+
+### 34.2 Corrección
+
+- `tools/install_linux.sh`: construye `ferroloom.hmod` con `cargo horizon-mod build`,
+  lo valida, lo copia a `<game-dir>/horizon-native-mods/ferroloom.hmod`, activa
+  `mod.ferroloom:true` en `horizon-mods.txt` y llama a `horizon-launcher native-build`
+  sin carpeta (compila los mods nativos instalados y activados de la instancia). Antes
+  de arrancar comprueba que el `.hmod` está instalado, `mod.ferroloom:true` está
+  activo, la versión de la instancia es nativa, su `native-mods.json` incluye
+  `ferroloom` con la versión del manifiesto y existe la librería nativa; si algo falla
+  aborta con un mensaje claro.
+- `README.md`: corregida la ayuda de logs; `horizon-launcher logs --instance` no existe.
+  Para una instancia propia hay que leer `<game-dir>/logs/latest.log`;
+  `horizon-launcher logs` solo lee la instancia por defecto y `--launcher` el log del
+  launcher. Actualizados los pasos del script y `docs/development.md` (instalación
+  manual del `.hmod` y su activación) y `CHANGELOG.md`.
+
+### 34.3 Verificación
+
+- En launcher home, `HORIZON_HOME` y `XDG_*` temporales aislados (sin tocar otras
+  instancias ni mundos del usuario),
+  `./tools/install_linux.sh --instance fl-fix-020 --world Fix020 --headless` terminó con
+  exit 0: creó `horizon-native-mods/ferroloom.hmod`, dejó `mod.ferroloom:true` en
+  `horizon-mods.txt`, compiló `native-c666da0-80cc37d7cbb8` (con `ferroloom 0.2.0` en
+  `native-mods.json` y `libmod_ferroloom.so`), y el log mostró `bridge hello:
+  protocol=6 bridge=0.2.0` y `bridge ready (mods=1)`; el crash report listó
+  `Native Mods: ferroloom 0.2.0, horizon_inventory 0.1.0`.
+- La comprobación de fallo ejecutada en solo lectura contra `prueba-020` (sin
+  modificarla) devolvió exit 1 con el mensaje claro: `el mod nativo ferroloom no ha
+  quedado activo en la instancia 'prueba-020': falta el paquete
+  .../horizon-native-mods/ferroloom.hmod`.
+- `bash -n tools/install_linux.sh` limpio.
+
+## 35. Rama `feat/26.4.1`: investigación y plan para Minecraft 26.4.1 con Horizon `0342a42`
+
+Fecha: 2026-12-26. Rama `feat/26.4.1` creada desde `release/0.2.0` (`38dc662`), sin
+cambiar código todavía. Solo se investigó y se añade este plan. El árbol ya tenía un
+cambio sin commitear en `tools/install_linux.sh` (no se tocó ni se incluye en el commit
+de este apartado); su diagnóstico coincide con §35.4. No se tocaron mundos, instancias,
+`ferroloom-test` ni la instancia actual del usuario; no se ejecutó `--safeMode`; no se
+subió nada, ni etiquetas, ni release. Todos los artefactos de inspección quedaron en
+`/tmp/opencode/fl-investigate/` (fuera del repo).
+
+### 35.1 SDK de Horizon `0342a42`: sí está publicado
+
+- El build pedido está en la lista firmada viva de Horizon como
+  **`nightly-2026-12-25-0342a42`** (título `Nightly 2026-12-25 · 0342a42`,
+  `minecraft = "26.4.1"`, fecha 2026-12-25) y su commit completo es
+  `0342a42bd8279d6d5ba4b06ef6f3271b797f5667` (rama remota
+  `nightly/build-2026-12-25-2`). Se fijará siempre ese tag/commit concreto, nunca
+  `latest`.
+- La lista firmada incluye el SDK **`sdk-0342a42bd8279d6d5ba4b06ef6f3271b797f5667`**
+  (título `Mod SDK for 0342a42`). Comprobado por HTTPS el 2026-12-26:
+  `sdk.json` responde 200 (24 982 B, SHA-256
+  `71eecbca0599a1aa042d04e66567a86277bc8ac87f4be35560a899c335634a47`) y
+  `SHA256SUMS` responde 200 (2 274 B) con ese mismo hash para `sdk.json` y
+  `04d4a61635e125057c8e72dbb7e7350ebc5f20b800c850f7f9fd1597a5e0460f` para
+  `surface.json`. El `sdk.json` descargado declara: build `0342a42...`, game
+  `26.4.1`, date `2026-12-25`, `package_format = 6`, `toolchain.rust = "1.99.1"`,
+  `content_api = "0.2"`, `mixins.rev = 4b21053b...` y
+  `mixins.patch = e3b0c442...` (hash vacío, igual que en `c666da0`).
+- La lista que tenía cacheada el `cargo-horizon-mod` local era del 2026-12-22 y no
+  incluía todavía `0342a42`; la lista viva de `dl.playhorizon.dev` sí. No se ejecutó
+  `cargo horizon-mod check` sobre el repo en esta investigación (para no partir del
+  pin viejo ni escribir en `.horizon/`); se validó el SDK descargado en una copia
+  temporal (ver §35.2).
+
+### 35.2 Qué cambia y qué se rompe
+
+**Horizon (API nativa Rust) y Rust**
+
+- `0342a42` usa el mismo Rust `1.99.1`, formato de paquete 6, API de contenido `0.2`
+  y revisión de mixins que `c666da0`; no cambia el toolchain ni el formato del
+  `.hmod`.
+- La superficie nativa crece de 5 984 a 6 331 entradas (`hooks` 938→965, `types`
+  2 186→2 292, `handles` 2 480→2 668, `functions` 76→82, `traits` 278→294,
+  `capabilities` 13→16); los cambios del build son mayoritariamente aditivos. Se
+  compararon los hashes de los 11 hooks que implementa FerroLoom (`register`,
+  `register_commands`, `run_mod_command`, `player_logged_in/out`, `right_click_item`,
+  `server_starting/started/tick/stopping/stopped`) y de los tipos/llamadas que usa:
+  ninguno cambió ni desapareció.
+- Comprobación realizada en copia temporal con `src/` y `Cargo.*` sin modificar:
+  `cargo +1.99.1 check --offline` contra el `api-source.tar.xz` de `0342a42` terminó
+  correctamente. Por tanto el código Rust de FerroLoom no necesita cambios por la API;
+  el manifiesto debe pasar a `game = "26.4.1"` y
+  `horizon = "0342a42bd8279d6d5ba4b06ef6f3271b797f5667"`. Conviene actualizar también
+  el `--rev` documentado/CI de `cargo-horizon-mod` a `0342a42...` (o verificar
+  explícitamente que el binario del pin viejo acepta el SDK nuevo) y comprobar que
+  `cargo horizon-mod check/build` refresca la lista de lanzamientos y descarga
+  `sdk-0342a42...`.
+
+**Minecraft 26.4.1 (la rotura real está en el lado Java)**
+
+- **Sonidos de bloque**: `net.minecraft.world.level.block.SoundType` ya no existe en
+  26.4.1. Los sonidos son ahora datos (`data/minecraft/block_sound_set/*.json`,
+  137 conjuntos usados por bloques vanilla) y clases
+  `net.minecraft.world.level.block.sounds.BlockSoundSet` / `BlockSoundSets`;
+  `BlockBehaviour.Properties.sound` recibe `ResourceKey<BlockSoundSet>` (o
+  `noSound()`) y `BlockState` expone `getSounds()` (antes `getSoundType()`). Esto
+  rompe la compilación de `FabricCommandAdapter` (import, mapa de ~130 `SoundType`,
+  `sameSound`, `soundBlockId`, lectura de `state.getSoundType()`): hay que mapear
+  `BlockSoundSet`/su id de registro a un bloque vanilla con ese sonido para seguir
+  emitiendo `"sounds": "minecraft:<bloque>"` (Horizon 26.4.1 sigue validando que
+  `sounds` nombre un bloque vanilla; lo comprobado en `content.rs` de `0342a42`).
+  `BlockSoundSets` incluye conjuntos nuevos (p. ej. hielo, `blue_ice`, etc.) que
+  deben resolverse sin dejar bloques fuera en silencio.
+- **`BlockSetType`**: pasa a `record` sin `name()` y desaparecen las constantes de
+  madera (`OAK`, `SPRUCE`, `BIRCH`, ...); quedan `DEFAULT_WOOD`, `IRON`, `COPPER`,
+  `GOLD`, `STONE`, `POLISHED_BLACKSTONE`, `CHERRY`, `CRIMSON`, `WARPED`, `BAMBOO`.
+  En vanilla 26.4.1 las puertas de madera comunes comparten
+  `BlockSetType.DEFAULT_WOOD`; `WoodType` conserva `name()` y `FenceGateBlock.type`.
+  Rompe `FabricCommandAdapter.blockTemplate()` (`type.name() + "_door"`) y la fixture
+  `BlockSetType.OAK`: la plantilla de puerta debe elegirse sin depender de `name()`
+  (p. ej. comparando el `BlockSetType` con el de puertas vanilla representativas o
+  por sus campos/sonido), y las fixtures usar `DEFAULT_WOOD`/constantes existentes.
+- **`ServerLevel`**: el constructor de 26.4.1 pierde `isClientSide` y `seed`
+  (pasa de 10 a 8 argumentos:
+  `MinecraftServer, Executor, LevelStorageAccess, ServerLevelData, ResourceKey<Level>,
+  LevelStem, List<CustomSpawner>, boolean`). Rompe la llamada `super(...)` de
+  `JavaItemContext.ContextLevel`; hay que adaptarla y volver a probar el contexto de
+  `Item.use` (el resto de overrides de `ServerLevel` y `ServerPlayer` compila).
+- **Clases de herramientas de ítem**: desaparecen `SwordItem`, `PickaxeItem`,
+  `AxeItem`, `ShovelItem` y `HoeItem`; en 26.4.1 `iron_sword`, `iron_pickaxe`, etc.
+  son `Item` normal con componente `Tool` (verificado con Bootstrap real). Las
+  entradas de texto de `ITEM_TEMPLATES`/`material` del adaptador para esas clases
+  quedan obsoletas (no impiden compilar pero deben revisarse) y el analizador no debe
+  esperar esas clases; el alcance de FerroLoom ya no conserva componentes de
+  herramienta, así que no se gana soporte nuevo sin decidirlo aparte.
+- **Lo que NO se rompe** (comprobado con `javap`/sonda real sobre 26.4.1): los campos
+  reflectivos que usa el adaptador siguen existiendo con el mismo nombre
+  (`StairBlock.base`, `FenceGateBlock.type`, `BlockBehaviour.Properties.forceSolidOn`
+  y `forceSolidOff`, `MappedRegistry.byValue/frozen/unregisteredIntrusiveHolders`,
+  `DataComponentInitializers.initializers`). El jar de Minecraft 26.4.1 sigue
+  desobfuscado (`net/minecraft/...`, 11 761 clases frente a 11 383 en 26.3; 216
+  eliminadas y 594 añadidas). Las recetas, advancements y loot tables muestreadas
+  mantienen el mismo formato que 26.3 (los ficheros vanilla crecen: +65 recetas,
+  +26 loot tables, +25 blockstates, etc.).
+- **Analizador/generador y fixtures**: `tools/analyze_mod.py` fija
+  `TARGET_VERSIONS` a 26.3/`0.170.0`/`3.3.31`/`3.1.4` y en su allowlist de bloques
+  solo tiene `SoundType`; hay que actualizarlo a 26.4.1/`0.170.1`/versiones nuevas de
+  resource-loader, admitir las clases `world/level/block/sounds/BlockSoundSet` y
+  `BlockSoundSets` (y retirar/admitir según corresponda `SoundType`), y actualizar
+  mensajes de plantilla/pin. Las fixtures y `examples/content-mod` usan
+  `SoundType.STONE`/`WOOD` y `BlockSetType.OAK` (archivos:
+  `examples/content-mod/.../ContentMod.java`,
+  `tests/fixtures/block-variants/.../BlockVariantsMod.java`,
+  `tests/fixtures/omitted-reference/.../OmittedReferenceMod.java`,
+  `tests/fixtures/registry-kinds/.../RegistryKindsMod.java`).
+  `tools/test_sounds_custom_tab.py` usa bloques vanilla como fuente de sonido
+  (`ofFullCopy`), así que debe seguir pasando con el mapeo por `BlockSoundSet`.
+  `tools/loot_tables.py` mantiene el formato de 26.3; hay que comprobar sus tests
+  contra 26.4.1. Si cambia la salida generada, valorar subir `GENERATION_VERSION` en
+  `tools/sync_content_mods.py`.
+
+**Fabric API, Fabric Loader y Java**
+
+- **Fabric API**: última versión publicada para 26.4.1 es **`0.170.1+26.4.1`**
+  (metadatos Maven actualizados el 2026-12-22; el jar de Maven tiene 1 846 734 B y
+  SHA-256 `f12968c58ba86ada3840f3cab59db7e695974498b7aa85f7b8c759201a1f977b`, igual
+  que la copia local de PrismLauncher). Sigue teniendo 45 módulos anidados, pero suben
+  de versión: `fabric-command-api-v2` 3.1.6→4.0.6,
+  `fabric-creative-tab-api-v1` 5.0.26→5.0.33,
+  `fabric-object-builder-api-v1` 24.1.18→25.0.21,
+  `fabric-registry-sync-v0` 8.0.10→8.1.17,
+  `fabric-resource-loader-v0` 3.3.31→3.3.37 y
+  `fabric-resource-loader-v1` 3.1.4→3.1.9. Sus metadatos piden
+  `fabricloader >=0.20.0`, `java >=25` y `minecraft ~26.4-`. El adaptador
+  compila contra los módulos nuevos (salvo los errores de Minecraft anteriores). Hay
+  que actualizar `tools/fetch_jvm_libs.py` (URL, nombre y SHA-256),
+  `tools/build_real_api_mod.py` (`FABRIC_API_JAR` y `MC_VERSION` por defecto),
+  las versiones de resource-loader que sintetiza `BridgeGameProvider` y
+  `TARGET_VERSIONS` del analizador. La tarea 9/15/26 ya detectó que no se carga el
+  jar real de Fabric API en el bridge (se usan adaptadores y el classpath de
+  módulos), así que el cambio de versión debe validarse con la suite real.
+- **Fabric Loader**: sigue siendo **0.20.1**; `/v2/versions/loader/26.4.1` lista
+  0.20.1 como la última y la instancia PrismLauncher de 26.4.1 usa 0.20.1. No hace
+  falta actualizar el pin ni el jar; sí actualizar `BridgeGameProvider.GAME_VERSION`
+  de `26.3` a `26.4.1` (y las expectativas de `test_bridge.py`/docs).
+- **Java**: sigue siendo **25** (`javaVersion.majorVersion = 25`, componente
+  `java-runtime-epsilon`, también en 26.3). El JDK local Temurin 25.0.5.1 y el
+  runtime Microsoft 25.0.1 de la instancia Prism sirven; no hay que subir de Java.
+  Sí cambian librerías de Minecraft 26.4.1 frente a 26.3 (Gson 2.14.0→2.15.0,
+  DataFixerUpper 10.0.21→11.0.22, SLF4J 2.0.17→2.0.20; Log4j2 2.26.0 igual). El
+  runtime del bridge fija Gson 2.14.0, SLF4J 2.0.16 y Log4j2 2.24.3; hay que probar
+  la convivencia con el classpath de 26.4.1 y decidir si se actualizan los pins solo
+  si es necesario (sin inventar versiones nuevas sin comprobarlas).
+
+### 35.3 Mods probados: qué hay para 26.4.1
+
+Consulta a la API v2 de Modrinth el 2026-12-26 (filtrando `game_versions` que
+contengan `26.4.1`):
+
+| Mod probado en 0.2.0 | Versión probada (26.3) | ¿Versión para 26.4.1? | Datos |
+|---|---|---|---|
+| Compressed Blocks (`bOVN93ek`) | 1.0.3 | **No etiquetada** | Última 1.0.4 (`qHUNi8ZY`, solo 26.4, no 26.4.1); su `fabric.mod.json` declara `minecraft: ~26.4`, `java >=25`, `fabric-api: *`; habría que probarla aparte y no presentarla como versión 26.4.1 |
+| Craft Infested Blocks (`QyM4ptvi`) | 1.0.0 (`UW8ACwbY`) | **Sí** | La misma 1.0.0+mod (`UW8ACwbY`) sale para 26.4.1 (y 26.3); solo depende de `fabric-resource-loader-v0: *`, sin Mixin |
+| Unobtainable Blocks (`JQpkGd3T`) | 1.4.0+mc26.3 | **No** | Última 1.4.0+mc26.3; solo llega a 26.3 |
+| Stacked Blocks (`UYrNpKJN`) | 26.09.15-26.3-fabric | **No** | Última 26.09.15-26.3-fabric; solo 26.3 |
+| Simple Playtime Command (`NYnKGxNW`) | 1.1.0+mc26.3 | **No** | Última 1.1.0+mc26.3; solo 26.3 |
+| New Slabs, Stairs & Walls (`cs2FJDAu`) | 2.0.23 | **Sí** | `2.0.23+fabric-26.4` (`eTwD6csy`, `NewSlabsStairs&Walls-fabric-26.4-2.0.23.jar`), lista 26.4.1, `fabricloader >=0.20.1`, `minecraft >=26.4`, `fabric-api: *` (también hay variante Forge, no aplica) |
+| MoreBricks (`28Z4jb8Q`) | 2.0.0+26.3 | **No** | Última 2.0.0+26.3-fabric; solo 26.3 |
+| Ejemplos propios (`ferroloom-example`, `ferroloom_content`) | fuente del repo | **Propios** | Habrá que recompilarlos/actualizarlos contra 26.4.1 (`SoundType`→`BlockSoundSets`) y repetir las pruebas |
+
+Notas adicionales:
+
+- **Log Cleaner** (`hwRo6mwQ`, probado en la Tarea 6, no incluido en la tabla 0.2):
+  su única 1.0.0 no está etiquetada para 26.4.1 (lista versiones antiguas) pero su
+  `fabric.mod.json` solo pide `fabricloader >= 0.9.0`, sin Minecraft ni Fabric API;
+  puede cargar, pero no es una versión declarada para 26.4.1.
+- En la investigación previa (Tarea 18/21) se revisaron otros mods que sí tienen
+  versión 26.4.1: **Adventurer's CookBook 0.1.10** (`RwHXPVwo`, Fabric) y
+  **Copper Hopper 0.27.0+26.4.1** (`940lRLKe`, Fabric). No están en la tabla de
+  probados de 0.2.0 y sus funciones (recetas/serializers/mixins/block entities) siguen
+  fuera del alcance 0.2; se pueden usar solo como comprobación de que el analizador
+  las sigue clasificando como no compatibles/parciales, no como pruebas de contenido
+  funcional. The Copper Rail sigue solo en 26.3.
+
+### 35.4 Por qué `install_linux.sh` dijo «has no build for this platform» y descargó 26.4.1
+
+Dos efectos distintos del mismo comando del launcher, comprobados en
+`horizon/launcher/src/cli.rs`, `backend.rs` y `refusals.rs`:
+
+1. **El error `{tag} has no build for this platform.`**: el script original
+   (commit `38dc662`) comprueba la instalación con
+   `horizon-launcher versions --installed | grep -Fq "$HORIZON_TAG"`. El comando
+   `versions` ejecuta primero `reuse_prepared_everywhere()`, y además `grep -q` cierra
+   la tubería en cuanto encuentra la coincidencia. Con `set -o pipefail`, si el
+   launcher recibe `Broken pipe` al seguir escribiendo la lista de versiones
+   instaladas, el pipeline se considera fallido aunque `grep` haya encontrado el tag; el
+   script entra entonces en la rama de instalación y llama a
+   `horizon-launcher install nightly-2026-12-20-c666da0`. En la lista firmada viva,
+   `nightly-2026-12-20-c666da0` ya **solo conserva `sdk.json`** (y tampoco
+   `nightly-2026-12-23-fe2aeab` tiene ya archivo de juego): no hay
+   `horizon-linux-x86_64.tar.gz` para esa plataforma, `Release.asset` queda a `None` y
+   `install_tag_with` devuelve exactamente
+   `nightly-2026-12-20-c666da0 has no build for this platform.` (mismo mensaje que
+   `refusals::no_build`). En un launcher home aislado sin `c666da0` instalado, el
+   script también acaba en esa llamada y en el mismo error.
+2. **La descarga de Minecraft 26.4.1**: `versions --installed` (igual que `versions` o
+   `update`) llama siempre a `reuse_prepared_everywhere()` antes de imprimir. Esa
+   función recorre **todas** las versiones instaladas y, entre otras cosas, llama a
+   `refill_own_store(tag)` y `complete_assets(tag)`. Si hay una versión instalada de
+   Minecraft 26.4.1 (p. ej. `nightly-2026-12-23-fe2aeab`) y el almacén propio del
+   launcher (`<launcher-data>/minecraft`) no tiene completos sus recursos,
+   `refill_own_store` usa los `Pins` de su `research-lock.json` y llama a Mojang
+   (`download_for_owner`, con la cuenta con licencia) para descargar lo que falte; por
+   eso aparecieron `minecraft/versions/26.4.1/26.4.1.json` y el jar de 26.4.1 en
+   `~/.local/share/horizon-launcher/minecraft/` aunque el script solo quería saber si
+   había una versión de Horizon instalada. No es que el script pidiera 26.4.1: es un
+   efecto colateral de `versions --installed`.
+   El cambio local sin commitear en `tools/install_linux.sh` evita `versions
+   --installed` mirando directamente `versions/<tag>/.installed`; el plan lo
+   incorporará/verificará, y además habrá que actualizar las rutas de recursos
+   hardcodeadas de `26.3` a `26.4.1` (o leerlas de `research-lock.json`) y el prefijo
+   nativo `native-c666da0-*`→`native-0342a42-*`.
+
+### 35.5 ¿Sirve la copia local de Minecraft 26.4.1 para compilar el adaptador?
+
+**Sí, como fuente de clases y metadatos, una vez actualizados los pins y el código del
+adaptador.** Comprobado en frío:
+
+- `~/.local/share/PrismLauncher/libraries/com/mojang/minecraft/26.4.1/minecraft-26.4.1-client.jar`
+  existe (42 629 497 B), su SHA-1 es
+  `c51ee711a01fe08367403248f57ab6be85b372ac`, que coincide exactamente con
+  `downloads.client.sha1` del JSON oficial de 26.4.1 y con el jar propio del launcher
+  en `~/.local/share/horizon-launcher/minecraft/versions/26.4.1/26.4.1.jar`. Contiene
+  clases con nombres reales `net/minecraft/...` (11 761 clases, 0 con patrón
+  `class_...`), así que no hace falta remapear.
+- `~/.local/share/PrismLauncher/meta/net.minecraft/26.4.1.json` tiene las 52
+  librerías del perfil de Prism; en Linux están presentes 46 (faltan solo las de
+  macOS/Windows y `java-objc-bridge`, que no se usan para compilar). El script
+  `tools/build_real_api_mod.py` ignora las que faltan; con el classpath resultante se
+  compiló el adaptador contra 26.4.1 y solo falló por los cambios de API de §35.2
+  (`SoundType`, `BlockSetType.name()`, constructor de `ServerLevel`), no por falta de
+  Minecraft/librerías.
+- También está la Fabric API de 26.4.1 en
+  `~/.local/share/PrismLauncher/instances/26.4.1 Fabric/minecraft/mods/fabric-api-0.170.1+26.4.1.jar`
+  (SHA-256 igual al jar de Maven); al usarla en lugar de `0.170.0+26.3`, los imports
+  del adaptador compilan salvo los tres cambios de Minecraft. `build_real_api_mod.py`
+  hoy apunta a `runtime/fabric-api-0.170.0+26.3.jar` y a `26.3` por defecto: hay que
+  actualizar esos pins/valores (o usar las variables de entorno
+  `FERROLOOM_MINECRAFT_*` mientras tanto). No se copió ningún jar de Minecraft ni de
+  terceros al repo.
+
+### 35.6 Plan propuesto (sin ejecutar hasta aprobación)
+
+1. **Pin y tooling de Horizon**
+   - `horizon-mod.toml`: `game = "26.4.1"`, `horizon =
+     "0342a42bd8279d6d5ba4b06ef6f3271b797f5667"`; mantener `api = "0.2"`,
+     `side = "both"`, `capabilities = ["registries"]` y `mixins`.
+   - Actualizar el `cargo-horizon-mod` documentado y de CI de `c666da0` a
+     `0342a42...` (o demostrar con `cargo horizon-mod check/build` que el binario
+     anterior acepta el SDK nuevo); comprobar que descarga y verifica
+     `sdk-0342a42...` en `.horizon/sdk/` y que `cargo horizon-mod check/build` pasa
+     sin tocar el código Rust.
+   - Actualizar `README.md`, `docs/development.md`, `CHANGELOG.md` y los workflows de
+     `0342a42`/`26.4.1` cuando el código y las pruebas reales estén verificados (no
+     antes).
+2. **Dependencias Java y bridge**
+   - `tools/fetch_jvm_libs.py`: fijar `fabric-api-0.170.1+26.4.1.jar` con su URL y
+     SHA-256 `f12968...f977b`; actualizar la lista de artefactos y pruebas de fetch.
+     En desarrollo, retirar el jar viejo de `runtime/` para que no quede doble wrapper
+     en el classpath.
+   - `tools/build_real_api_mod.py`: `MC_VERSION = "26.4.1"` por defecto y
+     `FABRIC_API_JAR` al pin nuevo; actualizar su ayuda/comprobaciones.
+   - `BridgeGameProvider`: `GAME_VERSION = "26.4.1"`, versiones sintéticas de
+     `fabric-resource-loader-v0`/`v1` a `3.3.37+4fc5413fed`/`3.1.9+d014d2f6ed`
+     (verificar metadatos reales de los módulos). Mantener Fabric Loader `0.20.1`.
+   - Revisar la convivencia de librerías (Gson/SLF4J/Log4j2) entre el runtime del
+     bridge y el classpath de 26.4.1; actualizar pins solo si una prueba real lo exige.
+3. **Adaptador Java de Minecraft 26.4.1**
+   - Sustituir `SoundType` por `BlockSoundSet`/`BlockSoundSets`: construir el mapa
+     `id de BlockSoundSet → bloque vanilla` (preferentemente derivado en runtime de
+     los bloques vanilla, con casos explícitos si hace falta) y emitir el mismo
+     `sounds` de Horizon; rechazar con aviso los sonidos no representables, incluidos
+     `noSound`/vacío y conjuntos nuevos.
+   - Resolver la plantilla `DoorBlock` sin `BlockSetType.name()` ni constantes de
+     madera eliminadas (buscar la puerta vanilla con el mismo `BlockSetType`, p. ej.
+     `DEFAULT_WOOD`→`oak_door`, y cubrir hierro/cherry/crimson/warped/bamboo si
+     existen). Mantener `WoodType.name()` para `FenceGateBlock`; conservar el mapa de
+     `StairBlock.base`.
+   - Actualizar `JavaItemContext.ContextLevel` al constructor de 8 argumentos de
+     `ServerLevel` de 26.4.1 y revalidar el contexto de `Item.use`.
+   - Revisar `ITEM_TEMPLATES`/`itemBaseClass` y el analizador respecto a la
+     desaparición de `SwordItem`/`PickaxeItem`/`AxeItem`/`ShovelItem`/`HoeItem`
+     (herramientas como `Item` con componente `Tool` en 26.4.1).
+4. **Generador, analizador y fixtures**
+   - `tools/analyze_mod.py`: `TARGET_VERSIONS` a `minecraft 26.4.1`,
+     `fabric-api 0.170.1`, `fabric-resource-loader-v0 3.3.37`, `v1 3.1.9`; admitir
+     `BlockSoundSet`/`BlockSoundSets` y actualizar allowlists/mensajes de pin.
+   - Actualizar `examples/content-mod` y las fixtures que usan `SoundType`/
+     `BlockSetType.OAK` (`block-variants`, `omitted-reference`, `registry-kinds`);
+     actualizar expectativas de tests. Revisar `tools/loot_tables.py`/tests de
+     normalización contra 26.4.1.
+   - Si cambia el contenido generado, subir `GENERATION_VERSION` en
+     `tools/sync_content_mods.py` (y probar la regeneración/upgrade desde 0.2.0).
+5. **Pruebas automáticas y compilación**
+   - Ejecutar con `FERROLOOM_MINECRAFT_VERSION=26.4.1` (o pin por defecto ya
+     actualizado) toda la suite Python que usa Minecraft local, más
+     `test_bridge.py`, `test_fetch_jvm_libs.py`, `test_loot_tables.py` y
+     `ci_python_tests.py`; actualizar `test_block_variants.py` de `c666da0`/26.3 a
+     `0342a42`/26.4.1 y recursos preparados de 26.4.1.
+   - `cargo +1.99.1 test --offline`, `cargo +1.99.1 fmt -- --check`,
+     `cargo +1.99.1 clippy --offline --all-targets -- -D warnings`,
+     `cargo horizon-mod check`, `cargo horizon-mod build` y validación del `.hmod`
+     contra el pin nuevo.
+   - No decir que algo funciona hasta haberlo ejecutado; los tests que no se puedan
+     ejecutar se documentan como omitidos.
+6. **Verificación en juego solo en instancias temporales nuevas**
+   - Con launcher home, `HORIZON_HOME` y `XDG_*` aislados en `/tmp/...`, crear
+     instancias nuevas con `horizon-launcher instance create` y fijar
+     `nightly-2026-12-25-0342a42`; preparar recursos de 26.4.1 y usar un mundo nuevo
+     por prueba. No tocar mundos, `ferroloom-test`, `prueba-020`, `prueba-release` ni
+     ninguna instancia actual.
+   - Probar el flujo base/ejemplos propios, y los mods que sí tienen versión 26.4.1
+     (**Craft Infested Blocks 1.0.0+mod** y **New Slabs, Stairs & Walls
+     2.0.23+fabric-26.4**). Si se decide probar **Compressed Blocks 1.0.4** (solo
+     etiquetada 26.4), etiquetar el resultado como candidato 26.4, no como versión
+     26.4.1; no presentar los mods sin versión 26.4.1 (Unobtainable, Stacked, Simple
+     Playtime, MoreBricks) como soportados en 26.4.1 sin una prueba aparte.
+   - Registrar en `PLAN.md`/README solo resultados realmente observados, incluidos
+     crash/timeout conocidos si aparecen.
+7. **Instalador y limpieza**
+   - Incorporar el arreglo de `versions --installed` (`.installed` directo),
+     actualizar `26.3`→`26.4.1` y `c666da0`→`0342a42` en `tools/install_linux.sh`,
+     y verificar en un launcher home aislado que no descarga versiones ajenas ni falla
+     con «has no build»; no usar `--safeMode`.
+   - Revisar `README.md` (versión 0.2.0 / pin 0342a42), `docs/development.md`,
+     `THIRD_PARTY_NOTICES.md` y workflows solo tras las pruebas; sin push, etiquetas ni
+     release.
+
+### 35.7 Decisiones pendientes antes de implementar
+
+- Confirmar si la 0.2.0 para 26.4.1 debe mantener compatibilidad con mods 26.3 o solo
+  soportar 26.4.1 (el adaptador y los fixtures se recompilan contra 26.4.1; los jars
+  26.3 de mods de contenido sin versión 26.4.1 no se considerarán probados).
+- Decidir si se prueba y documenta Compressed Blocks 1.0.4 (solo 26.4) como candidato
+  y si se actualizan los pins de librerías Java del bridge (Gson/SLF4J/Log4j2) si
+  hiciera falta.
+- Decidir si se sube `GENERATION_VERSION` y si se actualiza la versión pública sigue
+  siendo `0.2.0` (la meta pedida) o se cambia el número de versión; no se toca hasta
+  que el usuario lo confirme.
+
+## 36. Rama `feat/26.4.1`: port completado, pruebas y resultados
+
+Rama creada desde `release/0.2.0` (`38dc662`). Se mantiene la versión pública `0.2.0`
+y no se hizo push, etiqueta ni release.
+
+### 36.1 Pines, SDK y compilación Rust
+
+- `horizon-mod.toml`: `game = "26.4.1"`, `horizon =
+  "0342a42bd8279d6d5ba4b06ef6f3271b797f5667"`, `api = "0.2"`, formato de paquete 6.
+- Se instaló `cargo-horizon-mod` del commit `0342a42...` y se descargó/verificó el SDK
+  `0342a42` (`nightly-2026-12-25-0342a42`).
+- Con Rust `1.99.1`: `cargo fmt -- --check`, `cargo clippy --offline --all-targets --
+  -D warnings` y `cargo test --offline` (47 tests) pasan.
+- En una copia plana (`/tmp/opencode/fl-26.4.1/stage`, sin checkouts de referencia en
+  la raíz): `cargo horizon-mod check`, `cargo horizon-mod build` y
+  `cargo horizon-mod check target/horizon-mod/ferroloom.hmod` pasan. El reporte del
+  pin es `ferroloom 0.2.0 (native-mod, format
+  native-1/0342a42bd8279d6d5ba4b06ef6f3271b797f5667/4b21053b491513f3991272cca1898e39889de06c, for 26.4.1)`.
+- Fabric API fijada a `0.170.1+26.4.1` (SHA-256
+  `f12968c58ba86ada3840f3cab59db7e695974498b7aa85f7b8c759201a1f977b`); Fabric Loader
+  `0.20.1`; Java 25.
+- Adaptador Java: `BlockSoundSet`/`BlockSoundSets` mapeados al bloque vanilla con el
+  mismo conjunto (sin sustituir sonidos; `noSound`/conjuntos desconocidos se omiten con
+  aviso), plantilla de puerta por identidad de `BlockSetType`, constructor 26.4.1 de
+  `ServerLevel` en `JavaItemContext` y fallback explícito para `DISPENSE_BEHAVIOR`.
+
+### 36.2 Pruebas automáticas
+
+Con `FERROLOOM_HORIZON_CLIENT` y `FERROLOOM_HORIZON_RESOURCES` apuntando al entorno
+aislado de 26.4.1, pasan los 16 scripts `tools/test_*.py`:
+
+- `test_access_widener.py`, `test_command_context.py`, `test_content_generation.py`,
+  `test_item_use.py`, `test_loot_tables.py`, `test_mod_analysis.py`,
+  `test_omitted_references.py`, `test_real_api.py`, `test_registry_registration.py`,
+  `test_resource_loader.py`, `test_sounds_custom_tab.py`, `test_sync_content_mods.py`
+  y `test_vanilla_block_item.py`.
+- `test_block_variants.py`: además de generar y analizar la fixture, abre un mundo
+  headless real con 26.4.1 y verifica losa simple (1 drop) y losa doble `type=double`
+  (2 drops). Incluye un fixture negativo nuevo (`noSound`) que debe rechazarse con
+  aviso explícito y sin `.hmod`.
+- `test_bridge.py`: 8 tests; `test_fetch_jvm_libs.py`: 5 tests.
+- `test_loot_tables.py` y `test_fetch_jvm_libs.py` no necesitan Minecraft local.
+
+### 36.3 Instalador
+
+- Commit aparte `547fc89` para el arreglo inicial que evita el barrido
+  `versions --installed` durante la instalación.
+- Cambios 26.4.1: pin `nightly-2026-12-25-0342a42`, `MINECRAFT_VERSION=26.4.1`,
+  prefijo nativo `native-0342a42-*`, aviso antes de `horizon-launcher prepare`
+  explicando que puede leer la instalación local o descargar de Mojang el jar de
+  servidor y/o archivos de Minecraft 26.4.1, y opción `--no-launch` que instala,
+  verifica y termina sin abrir ventana imprimiendo `export FERROLOOM_GAME_CLASSPATH=...`
+  y `horizon-launcher play ...`.
+- Probado en entorno aislado
+  (`/tmp/opencode/fl-26.4.1/install-env`, `HORIZON_HOME` y `XDG_*` temporales) con
+  `--instance fl-264-nolaunch --world FL264 --mods-dir /tmp/opencode/fl-26.4.1/mods-2641
+  --no-launch`: creó la instancia nueva, sincronizó los mods 26.4.1, compiló y
+  seleccionó `native-0342a42-dff0970bed32`, y terminó sin abrir ventana. Se repitió con
+  la instancia nueva `fl-264-nolaunch2` tras ajustar el mensaje de `--no-launch` para
+  imprimir `export FERROLOOM_GAME_CLASSPATH=...` y el comando `horizon-launcher play`.
+- Aviso de descarga verificado con un `horizon-launcher` envoltorio en un entorno
+  vacío: las líneas «Aviso: los recursos de Minecraft 26.4.1...» y «descargar de
+  Mojang...» aparecen antes de la llamada a `prepare`; el envoltorio abortó antes de
+  descargar nada. `bash -n tools/install_linux.sh` pasa.
+
+### 36.4 Juego headless 26.4.1
+
+Instancia temporal nueva `fl-264-nolaunch`, mods `ferroloom-example`,
+Craft Infested Blocks `1.0.0` (Modrinth `1.0.0+mod`) y New Slabs `2.0.23` (Modrinth
+`2.0.23+fabric-26.4`), mundo nuevo:
+
+- `[ferroloom] bridge ready (mods=3)`, `Welcome, <jugador>!` y `/floom hello Ender`
+  responden en chat (`Hello, Ender!`).
+- `/recipe give @s craft_infested_blocks:infested_stone` desbloquea 1 receta.
+- New Slabs generó 66 bloques, 275 recetas/advancements y 66 loot tables. En
+  supervivencia se colocaron, rompieron con pico de diamante y soltaron 1 ítem cada
+  uno: `newwalls:calcite_slab`, `newwalls:calcite_stairs`, `newwalls:calcite_wall`,
+  `newwalls:cracked_nether_brick_fence` y
+  `newwalls:cracked_nether_brick_fence_gate` (`[execute if block]` y `/clear`
+  correctos). La losa doble de 2 drops se verificó con `test_block_variants.py` en
+  26.4.1.
+
+### 36.5 Actualización de mundo 26.3 → 26.4.1
+
+Mundo temporal `Upgrade263` creado en 26.3 en `/tmp/opencode/fl-26.4.1/upgrade/game`
+con bloques colocados y `.hmod` antiguos (`ferroloom_content` y `newwalls`):
+
+- En 26.3 quedaron `ferroloom_content:ruby_ore` en `(0,100,0)`,
+  `newwalls:calcite_slab` en `(1,100,0)` y `minecraft:oak_planks` en `(3,100,0)`
+  (`Test passed` en los tres).
+- Se compiló `examples/content-mod`, se generaron `.hmod` nuevos con
+  `GENERATION_VERSION = 4`, se copió el `content-state.json` anterior a v4 y se ejecutó
+  `tools/sync_content_mods.py` sobre el mismo directorio, regenerando los paquetes y
+  añadiendo Craft Infested Blocks.
+- Al abrir `Upgrade263` con el cliente nativo 26.4.1: `bridge ready (mods=4)`, los tres
+  bloques originales siguen presentes (`[execute if block]` → `Test passed`), se colocó
+  `newwalls:calcite_stairs` en `(4,100,0)`, se desbloqueó
+  `craft_infested_blocks:infested_deepslate`, se entregó
+  `ferroloom_content:ruby_wand` y `/floom hello Mundo` mostró `[CHAT] Hello, Mundo!`.
+
+### 36.6 Mods con y sin versión 26.4.1
+
+- **Con versión 26.4.1: probados en headless y confirmados después con ventana en
+  `ferroloom-264` (36.9)**:
+  - Craft Infested Blocks `1.0.0` (`craft-infested-blocks-1.0.0.jar`, Modrinth
+    `1.0.0+mod`):
+    analizador `compatible`; recetas y advancements funcionan en headless (también en
+    el mundo actualizado) y confirmado con ventana en `ferroloom-264`.
+  - New Slabs, Stairs & Walls `2.0.23`
+    (`NewSlabsStairsWalls-fabric-26.4-2.0.23.jar`, Modrinth `2.0.23+fabric-26.4`):
+    analizador `parcial` solo por entrypoints client/server no ejecutados, 0 bloqueos
+    de contenido; 66 bloques generados y 5 variantes probadas en juego headless
+    (colocación, rotura, drop), y confirmado con ventana en `ferroloom-264`.
+- **Sin versión 26.4.1** (no probados en juego 26.4.1):
+  - Compressed Blocks: `1.0.4` solo declara 26.4 (no 26.4.1) y el generador lo
+    rechaza con `version "unspecified"`. `1.0.3` es de 26.3.
+  - Unobtainable Blocks `1.4.0+mc26.3`, Stacked Blocks
+    `26.09.15-26.3-fabric`, Simple Playtime Command `1.1.0+mc26.3` y MoreBricks
+    `2.0.0+26.3`: sus últimas versiones son para 26.3; resultados anteriores son
+    históricos. Log Cleaner no declara 26.4.1 y no se reprobó en esta ronda.
+- Los jars de terceros y de Minecraft quedaron solo en `/tmp/opencode/fl-26.4.1/`, no
+  en el repositorio.
+
+### 36.7 Comandos para probar con ventana en una instancia nueva
+
+La prueba con ventana se hizo después en la instancia nueva `ferroloom-264` (36.9). Para
+repetirla sin tocar esa instancia ni mundos reales, usa otro nombre nuevo:
+
+```sh
+cd /ruta/a/ferroloom
+
+# Opción A: crear una instancia NUEVA e instalar + abrir ventana.
+# Cambia mi-instancia-264 por un nombre que no exista en tu launcher.
+./tools/install_linux.sh --instance mi-instancia-264 --world Mundo264 \
+  --mods-dir /tmp/opencode/fl-26.4.1/mods-2641
+
+# Opción B: instalar/verificar sin abrir ventana y arrancar después.
+./tools/install_linux.sh --instance mi-instancia-264 --world Mundo264 \
+  --mods-dir /tmp/opencode/fl-26.4.1/mods-2641 --no-launch
+# Usa la línea `export FERROLOOM_GAME_CLASSPATH=...` que imprime el script; apunta
+# al classpath propio de la instancia (`<game-dir>/ferroloom/game-classpath.txt`).
+horizon-launcher play --instance mi-instancia-264 --world Mundo264
+```
+
+Si `/tmp/opencode/fl-26.4.1/mods-2641` no existe en tu máquina, omite `--mods-dir` para
+probar solo los ejemplos del repo o pasa tu carpeta con los jars 26.4.1. Para incluir
+`ferroloom_content`, compila con `python3 tools/build_content_mod.py`, copia
+`examples/content-mod/build/ferroloom-content.jar` a `fabric-mods/` de la instancia y
+ejecuta `python3 tools/sync_content_mods.py --instance-dir <game-dir>` antes de abrirla.
+En la consola del juego: `/floom hello Ender`, y solo si instalaste el mod
+correspondiente, `/recipe give @s craft_infested_blocks:infested_stone` (Craft Infested
+Blocks) y `/give @s newwalls:calcite_slab 1` (New Slabs, Stairs & Walls). El script
+avisa antes de `prepare` si faltan recursos de Minecraft 26.4.1 (puede descargar de
+Mojang).
+
+### 36.8 No ejecutado en esta ronda
+
+- La ruta con ventana no fue ejecutada por el agente, pero **el usuario la confirmó con
+  ventana en `ferroloom-264`** (36.9).
+- Rama `--headless` de `tools/install_linux.sh` con 26.4.1: no ejecutada; la
+  verificación headless se hizo con el cliente nativo directo y `test_block_variants.py`.
+- Mods sin versión 26.4.1 (Compressed Blocks, Unobtainable, Stacked, Simple Playtime,
+  MoreBricks) y Log Cleaner: no probados en 26.4.1.
+- La matriz completa de las 66 variantes y 13 losas dobles de New Slabs, el mundo
+  actualizado desde 26.3 y las pruebas automáticas no se repitieron con ventana.
+- Sin push, etiquetas ni release.
+
+### 36.9 Confirmación con ventana en `ferroloom-264` (Minecraft 26.4.1)
+
+Fecha: 2026-12-26. Instancia nueva `ferroloom-264` en el launcher real del usuario, mundo
+`Mundo264`; no se tocaron otras instancias ni mundos reales.
+
+- El usuario probó primero con ventana y confirmó puente, `/floom`, Craft Infested
+  Blocks y New Slabs, Stairs & Walls. Faltaba `ferroloom_content`.
+- Se compiló `ferroloom_content` para 26.4.1 con
+  `python3 tools/build_content_mod.py`
+  (`examples/content-mod/build/ferroloom-content.jar`), se copió solo a
+  `ferroloom-264/fabric-mods/ferroloom-content.jar` y se ejecutó
+  `python3 tools/sync_content_mods.py --instance-dir /home/ender/.local/share/horizon/instances/ferroloom-264`:
+  `1 generated, 2 unchanged, 1 skipped, 0 failed`; generó
+  `horizon-mods/ferroloom_content.hmod` (2 ítems, 1 bloque, 19 archivos) y añadió
+  `mod.ferroloom_content:true` a `horizon-mods.txt` sin modificar los otros mods.
+- Después el usuario probó **con ventana** en `ferroloom-264` (26.4.1) y confirmó que
+  funcionan: puente, `/floom`, Craft Infested Blocks, New Slabs, Stairs & Walls, y el
+  rubí, el mineral y la varita de `ferroloom_content`.
+- Alcance confirmado: esas funciones/mods en esa instancia y mundo con ventana. No se
+  repitieron con ventana las pruebas automáticas completas ni los mods sin versión
+  26.4.1.
+
+### 36.10 Preparación de 0.2.0 para publicar (rama `feat/26.4.1`)
+
+- Versiones revisadas: `horizon-mod.toml`, `Cargo.toml`/`Cargo.lock`, `BRIDGE_VERSION`,
+  `tools/install_linux.sh`, `tools/analyze_mod.py`, `tools/fetch_jvm_libs.py`,
+  `tools/build_real_api_mod.py`, `BridgeGameProvider`, `README.md`,
+  `docs/development.md`, `THIRD_PARTY_NOTICES.md` y workflows apuntan a `0.2.0`,
+  Minecraft 26.4.1, Horizon `0342a42` y Fabric API `0.170.1+26.4.1`; `ci.yml` y
+  `release.yml` instalan `cargo-horizon-mod` desde el commit
+  `0342a42bd8279d6d5ba4b06ef6f3271b797f5667`.
+- `CHANGELOG.md`: 0.2.0 describe la versión para 26.4.1 (ya no 26.3), incluye la
+  confirmación con ventana, la lista de mods anteriores sin versión compatible con
+  26.4.1 y la recomendación de copiar los mundos antes de actualizar.
+- `README.md` y este `PLAN.md` marcan «con ventana» solo lo confirmado en
+  `ferroloom-264`: puente, `/floom`, Craft Infested Blocks, New Slabs, Stairs & Walls y
+  `ferroloom_content` (rubí, mineral y varita). El resto sigue etiquetado como headless,
+  histórico 26.3 o no probado en 26.4.1.
+- Sin push ni etiquetas; la release queda pendiente de que el usuario la publique.

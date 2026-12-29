@@ -16,7 +16,7 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.alchemy.Potion;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.sounds.BlockSoundSets;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.material.MapColor;
 
@@ -44,7 +44,7 @@ public final class RegistryKindsMod implements ModInitializer {
                         .setId(blockKey)
                         .strength(2.0F)
                         .mapColor(MapColor.STONE)
-                        .sound(SoundType.STONE)));
+                        .sound(BlockSoundSets.STONE)));
         ResourceKey<Item> blockItemKey = ResourceKey.create(Registries.ITEM, id("reg_block"));
         Registry.register(
                 BuiltInRegistries.ITEM,

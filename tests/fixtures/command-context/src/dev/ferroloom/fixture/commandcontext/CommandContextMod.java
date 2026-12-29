@@ -6,6 +6,7 @@ import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.PermissionCheck;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.stats.Stats;
 
@@ -31,7 +32,7 @@ public final class CommandContextMod implements ModInitializer {
                 return 1;
             }));
             dispatcher.register(Commands.literal("restricted")
-                    .requires(Commands.hasPermission(Commands.LEVEL_OWNERS))
+                    .requires(Commands.hasPermission(new PermissionCheck.Require(Permissions.COMMANDS_OWNER)))
                     .executes(ctx -> {
                         ServerPlayer player = ctx.getSource().getPlayerOrException();
                         ctx.getSource().sendSuccess(

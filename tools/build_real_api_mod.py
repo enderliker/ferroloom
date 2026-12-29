@@ -20,9 +20,9 @@ EXPERIMENT_DIR = Path(__file__).resolve().parent.parent / "examples" / "real-api
 ADAPTER_JAR = BUILD / "real-api-mod" / "fabric-adapter.jar"
 REAL_API_JAR = EXPERIMENT_DIR / "build" / "ferroloom-realapi.jar"
 GAME_CLASSPATH_FILE = BUILD / "real-api-mod" / "game-classpath.txt"
-FABRIC_API_JAR = RUNTIME / "fabric-api-0.170.0+26.3.jar"
+FABRIC_API_JAR = RUNTIME / "fabric-api-0.170.1+26.4.1.jar"
 FABRIC_API_MODULES_DIR = BUILD / "real-api-mod" / "fabric-api-modules"
-MC_VERSION = os.environ.get("FERROLOOM_MINECRAFT_VERSION", "26.3")
+MC_VERSION = os.environ.get("FERROLOOM_MINECRAFT_VERSION", "26.4.1")
 
 
 def fabric_api_modules() -> list[Path]:

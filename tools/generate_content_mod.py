@@ -248,7 +248,11 @@ def _manifest_text(meta: dict, extra_namespaces: list[str]) -> str:
 
 def prepare_generator() -> str:
     """Build the adapter/game classpath once and return it for mod inspections."""
-    build_real_api_mod()
+    try:
+        build_real_api_mod()
+    except SystemExit as exc:
+        detail = str(exc).strip() or "generator setup failed"
+        raise RuntimeError(detail) from exc
     game_classpath = GAME_CLASSPATH_FILE.read_text(encoding="utf-8").strip()
     if not game_classpath:
         raise RuntimeError(f"empty {GAME_CLASSPATH_FILE}")

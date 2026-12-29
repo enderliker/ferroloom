@@ -23,50 +23,56 @@ RUNNABLE = {
     "test_fetch_jvm_libs.py": (
         "prueba reintentos y backoff del descargador con un servidor HTTP local; no usa red externa"
     ),
+    "test_install_linux.py": (
+        "prueba el classpath propio de la instancia y el instalador con comandos simulados; no usa Minecraft"
+    ),
     "test_loot_tables.py": (
         "prueba la normalización de loot tables legacy y el rechazo de condiciones/funciones no soportadas; no usa Minecraft"
+    ),
+    "test_sync_content_failures.py": (
+        "prueba fallos de preparación, desactivación de paquetes obsoletos y --fail-on-error sin Minecraft"
     ),
 }
 
 SKIPPED = {
     "test_access_widener.py": (
-        "compila y ejecuta el adaptador de access wideners contra clases locales de Minecraft 26.3"
+        "compila y ejecuta el adaptador de access wideners contra clases locales de Minecraft 26.4.1"
     ),
     "test_block_variants.py": (
-        "compila y ejecuta el fixture de variantes contra clases locales de Minecraft 26.3"
+        "compila y ejecuta el fixture de variantes contra clases locales de Minecraft 26.4.1"
     ),
     "test_content_generation.py": (
-        "compila el mod de contenido contra clases locales de Minecraft 26.3 y Fabric API real"
+        "compila el mod de contenido contra clases locales de Minecraft 26.4.1 y Fabric API real"
     ),
     "test_command_context.py": (
-        "compila el fixture de contexto de comandos y ejecuta el bridge con clases locales de Minecraft 26.3"
+        "compila el fixture de contexto de comandos y ejecuta el bridge con clases locales de Minecraft 26.4.1"
     ),
     "test_item_use.py": (
-        "compila el fixture de Item.use y ejecuta el bridge con clases locales de Minecraft 26.3"
+        "compila el fixture de Item.use y ejecuta el bridge con clases locales de Minecraft 26.4.1"
     ),
     "test_mod_analysis.py": (
-        "compila fixtures de análisis contra clases locales de Minecraft 26.3 y Fabric API"
+        "compila fixtures de análisis contra clases locales de Minecraft 26.4.1 y Fabric API"
     ),
     "test_omitted_references.py": (
-        "llama a prepare_generator()/build_real_api_mod, que requieren Minecraft 26.3 local"
+        "llama a prepare_generator()/build_real_api_mod, que requieren Minecraft 26.4.1 local"
     ),
     "test_real_api.py": (
-        "compila y ejecuta el adaptador de APIs reales contra clases locales de Minecraft 26.3"
+        "compila y ejecuta el adaptador de APIs reales contra clases locales de Minecraft 26.4.1"
     ),
     "test_registry_registration.py": (
-        "compila y ejecuta el fixture contra clases locales de Minecraft 26.3 vía prepare_generator()"
+        "compila y ejecuta el fixture contra clases locales de Minecraft 26.4.1 vía prepare_generator()"
     ),
     "test_resource_loader.py": (
-        "usa prepare_generator() y ejecuta el bridge con clases locales de Minecraft 26.3"
+        "usa prepare_generator() y ejecuta el bridge con clases locales de Minecraft 26.4.1"
     ),
     "test_sounds_custom_tab.py": (
-        "compila y ejecuta el fixture contra clases locales de Minecraft 26.3"
+        "compila y ejecuta el fixture contra clases locales de Minecraft 26.4.1"
     ),
     "test_sync_content_mods.py": (
-        "usa build_content_mod(), que compila contra clases locales de Minecraft 26.3"
+        "usa build_content_mod(), que compila contra clases locales de Minecraft 26.4.1"
     ),
     "test_vanilla_block_item.py": (
-        "compila y ejecuta el fixture contra clases locales de Minecraft 26.3"
+        "compila y ejecuta el fixture contra clases locales de Minecraft 26.4.1"
     ),
 }
 
@@ -105,7 +111,7 @@ def main() -> int:
     for name in sorted(RUNNABLE):
         print(f"  - tools/{name}: {RUNNABLE[name]}")
     print()
-    print("Tests Python OMITIDOS en CI (requieren Minecraft 26.3 local):")
+    print("Tests Python OMITIDOS en CI (requieren Minecraft 26.4.1 local):")
     print("No se ejecutan ni se marcan como aprobados.")
     print("\n".join(skipped_lines))
     print()
@@ -127,7 +133,7 @@ def main() -> int:
         "Ejecutadas sin Minecraft:",
         *[f"- `tools/{name}`" for name in sorted(RUNNABLE)],
         "",
-        "Omitidas porque requieren Minecraft 26.3 local (no se ejecutan ni se marcan como aprobadas):",
+        "Omitidas porque requieren Minecraft 26.4.1 local (no se ejecutan ni se marcan como aprobadas):",
         *skipped_lines,
         "",
         f"Resultado: {'fallo' if failed else 'correcto'}",

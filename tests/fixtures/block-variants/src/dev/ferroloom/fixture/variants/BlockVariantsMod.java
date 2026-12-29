@@ -17,7 +17,7 @@ import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.state.BlockBehaviour;
-import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.sounds.BlockSoundSets;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockSetType;
 import net.minecraft.world.level.block.state.properties.WoodType;
@@ -56,7 +56,7 @@ public final class BlockVariantsMod implements ModInitializer {
         BlockBehaviour.Properties properties = BlockBehaviour.Properties.of()
                 .setId(key)
                 .strength(2.0F)
-                .sound(SoundType.WOOD)
+                .sound(BlockSoundSets.WOOD)
                 .mapColor(MapColor.WOOD)
                 .noOcclusion();
         return forceSolidOn ? properties.forceSolidOn() : properties;
@@ -80,7 +80,7 @@ public final class BlockVariantsMod implements ModInitializer {
     @Override
     public void onInitialize() {
         ResourceKey<net.minecraft.world.level.block.Block> doorKey = blockKey("test_door");
-        register("test_door", new TestDoor(BlockSetType.OAK, properties(doorKey)));
+        register("test_door", new TestDoor(BlockSetType.DEFAULT_WOOD, properties(doorKey)));
 
         ResourceKey<net.minecraft.world.level.block.Block> fenceKey = blockKey("test_fence");
         register("test_fence", new FenceBlock(properties(fenceKey, true)));

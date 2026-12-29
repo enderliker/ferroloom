@@ -19,7 +19,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.sounds.BlockSoundSets;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 
 import org.slf4j.Logger;
@@ -64,7 +64,7 @@ public final class ContentMod implements ModInitializer {
                     .setId(RUBY_ORE_BLOCK_KEY)
                     .strength(3.0F, 3.0F)
                     .requiresCorrectToolForDrops()
-                    .sound(SoundType.STONE));
+                    .sound(BlockSoundSets.STONE));
     public static final ResourceKey<Item> RUBY_ORE_ITEM_KEY = ResourceKey.create(
             Registries.ITEM, Identifier.fromNamespaceAndPath(MOD_ID, "ruby_ore"));
     public static final Item RUBY_ORE_ITEM = new BlockItem(
